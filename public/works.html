@@ -84,6 +84,7 @@
       <button class="q-btn" id="book" type="button" title="Что ИИ уже проверил и записал, и ваши отметки">Учёт работ</button>
     </form>
     <div class="words" id="words" aria-label="Быстрый поиск"></div>
+    <p class="q-subtle" id="net" role="status" hidden>Нет интернета: поиск идёт только по выгрузкам Telegram Desktop, учёт работ — на этом ПК.</p>
 
     <div class="totals" id="totals" hidden></div>
     <div class="filters" id="filters" role="group" aria-label="Показать" hidden></div>
@@ -215,6 +216,11 @@
         }
         function alertLine(text) {
           $('sub').textContent = text;
+        }
+        /** No network (kernel §12у): the account's chats wait for it; the exports and the ledger are on this PC. */
+        function netLine(online) {
+          var n = $('net');
+          n.hidden = online !== false;
         }
 
         function row(w, query) {
@@ -572,8 +578,11 @@
           if (!st.data) setState('ИИ отменил поиск.');
         });
 
+        if (quadro.net && typeof quadro.net.on === 'function') quadro.net.on('change', netLine);
+
         quadro.ready.then(function (ctx) {
           st.inChat = !!ctx && ctx.host === 'mcp';
+          if (quadro.net) netLine(quadro.net.online);
           var t = ctx && ctx.tool;
           var a = t && t.input;
           if (a && a.query) $('q').value = a.query;

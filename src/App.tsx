@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Check, ClipboardList, Copy, ExternalLink, FileArchive, FolderOpen, History, KeyRound, LogOut, Megaphone, MessageCircle, RefreshCw, Search, ShieldCheck, Trash2, Upload, User, Users } from 'lucide-react';
+import { Bot, Check, ClipboardList, Copy, ExternalLink, WifiOff, FileArchive, FolderOpen, History, KeyRound, LogOut, Megaphone, MessageCircle, RefreshCw, Search, ShieldCheck, Trash2, Upload, User, Users } from 'lucide-react';
 import qrcode from 'qrcode-generator';
-import { errorText, quadro, usePcEvents, useQuadro } from './quadro';
+import { errorText, quadro, useOnline, usePcEvents, useQuadro } from './quadro';
 
 // «Telegram»'s screen in Hub's sandbox. Everything goes to its own part on this PC (quadro.pc.call): the keys of my.telegram.org,
 // the sign-in (phone, code, cloud password — typed here by the person, never seen by the AI), which chats the AI may read, and
@@ -90,7 +90,21 @@ function Header() {
   );
 }
 
+/** No network: what waits for it and what works anyway (the manifest says `offline: partial`). */
+function Offline() {
+  return (
+    <section className="q-card tg-offline" role="status">
+      <WifiOff size={18} className="q-muted" />
+      <div className="tg-grow">
+        <b>Нет интернета</b>
+        <p className="q-muted">Вход в Telegram и чаты аккаунта подождут сети, ИИ тоже подключится, когда она вернётся. Без сети работают выгрузки, «Доступ для ИИ», «Работы» и «Что читал ИИ».</p>
+      </div>
+    </section>
+  );
+}
+
 function TelegramScreen() {
+  const online = useOnline();
   const [status, setStatus] = useState<Status | null>(null);
   const [message, setMessage] = useState('');
   const [changingKeys, setChangingKeys] = useState(false);
@@ -104,6 +118,12 @@ function TelegramScreen() {
     }
   }, []);
   useEffect(() => void refresh(), [refresh]);
+  // The network came back: the account may be reachable again.
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    if (online && !wasOnline.current) void refresh();
+    wasOnline.current = online;
+  }, [online, refresh]);
 
   let body: React.ReactNode = <p className="q-muted">Проверяю Telegram…</p>;
   if (status && !status.canSeal)
@@ -158,6 +178,7 @@ function TelegramScreen() {
   return (
     <main className="tg">
       <Header />
+      {!online && <Offline />}
       {message && (
         <div className="q-card tg-message" role="alert">
           <span>{message}</span>

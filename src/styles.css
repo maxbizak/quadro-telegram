@@ -486,3 +486,14 @@
   padding: 4px 9px;
   font-size: 12px;
 }
+
+/* No network (kernel §12у): what waits for it and what works anyway. */
+.tg-offline {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.tg-offline p {
+  margin: 4px 0 0;
+}

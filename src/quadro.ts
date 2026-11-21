@@ -67,6 +67,30 @@ export function usePcEvents(fn: (name: string, data: unknown) => void): void {
   }, [fn]);
 }
 
+/**
+ * Is there a network now (kernel §12у): Hub's `quadro.net` (the program knows it best), or the browser's `navigator.onLine` in a
+ * Hub before it. Telegram's sign-in and the account's chats need it; exports, «Доступ для ИИ», «Работы» and the journal do not.
+ */
+export function useOnline(): boolean {
+  const [online, setOnline] = useState<boolean>(() => quadro?.net?.online ?? navigator.onLine);
+  useEffect(() => {
+    const net = quadro?.net;
+    if (net && typeof net.on === 'function') {
+      setOnline(net.online);
+      return net.on('change', (v) => setOnline(Boolean(v)));
+    }
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+    };
+  }, []);
+  return online;
+}
+
 /** A failed call's words for a person. */
 export function errorText(e: unknown): string {
   const err = e as { code?: string; message?: string } | null;

@@ -58,6 +58,11 @@ export interface Quadro {
     /** The bridge sends the height itself (widgets follow their content). */
     setHeight(px: number): Promise<void>;
   };
+  /**
+   * The network (kernel §12у): `online` now, `on('change', fn)` when it comes or goes. A Hub before it has none — then
+   * `navigator.onLine` tells (useOnline).
+   */
+  net?: { online: boolean; on(event: 'change', fn: (online: boolean) => void): () => void };
   /** Hub's events: «theme» (the person changed the theme; the bridge applies it itself). Returns how to stop listening. */
   on(event: 'theme', fn: (theme: QuadroTheme) => void): () => void;
   on(event: string, fn: (data: unknown) => void): () => void;
