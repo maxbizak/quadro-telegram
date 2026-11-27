@@ -4,4 +4,4 @@
 export const SCREEN_METHODS = ['status', 'setKeys', 'useQuadroKeys', 'sendCode', 'signIn', 'password', 'qrStart', 'qrCancel', 'logout', 'chats', 'setAccess', 'setAllChats', 'access', 'journal', 'clearJournal', 'search', 'importPick', 'importState', 'importStart', 'importChunk', 'importEnd', 'exportsList', 'removeExport', 'works', 'worksList', 'worksMark', 'worksText'] as const;
 
 /** The AI's tools (host.mcp.handle): manifest `mcp.tools[].handler` = `pc:<name>`. */
-export const AI_TOOLS = ['chats', 'messages', 'search', 'file', 'worksNote', 'works', 'send'] as const;
+export const AI_TOOLS = ['chats', 'messages', 'search', 'file', 'worksNote', 'works', 'send', 'listen'] as const;

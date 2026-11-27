@@ -640,6 +640,7 @@ function Access({ status, onChanged }: { status: Status; onChanged: () => void }
             : 'Отметьте чаты, которые ИИ может читать — вместе с файлами, картинками и ссылками. По умолчанию — ни одного. Остальные чаты ИИ не видит, даже их названия.'}
         </p>
         <p className="q-muted">«ИИ может писать» — в этот чат ИИ отправляет сообщения сам, когда вы его попросите. В остальных открытых чатах он только оставляет черновик, а отправляете вы.</p>
+        <p className="q-muted">ИИ узнаёт о новых сообщениях в этих чатах сразу, если в его чате включено «Слушать Telegram» — скажите ему «слушай Телеграм».</p>
         <div className="tg-filters">
           <label className="tg-search">
             <Search size={16} className="q-muted" />
@@ -1284,6 +1285,7 @@ function Account({ status, onChanged, onOwnKeys }: { status: Status; onChanged: 
           Подключите свой ИИ к Quadro Hub и разрешите ему приложение «Telegram». ИИ увидит инструменты <code>telegram_chats</code>, <code>telegram_messages</code>, <code>telegram_search</code> и <code>telegram_file</code> — для чтения
           открытых ему чатов — и <code>telegram_send</code>: сам он отправляет только в чаты, где вы включили «ИИ может писать», в остальных оставляет черновик. Например:
         </p>
+        <p className="q-muted">Чтобы ИИ сразу узнавал о новых сообщениях в чатах, где он пишет сам, скажите ему в его чате «слушай Телеграм» — он сам решит, ответить, промолчать или спросить вас.</p>
         <textarea className="q-textarea" readOnly rows={3} value={EXAMPLE} aria-label="Пример просьбы к ИИ" onFocus={(e) => e.currentTarget.select()} />
       </div>
       <div className="q-card q-stack">

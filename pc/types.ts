@@ -144,6 +144,13 @@ export interface TgApi {
   draft(peer: PeerRef): Promise<string>;
   /** Puts the text into the chat's input field as a draft: the person sends it (or not) in Telegram. */
   saveDraft(peer: PeerRef, text: string, o: { replyTo?: number }): Promise<void>;
+  /**
+   * New messages as Telegram pushes them (its updates), `out` — written by this account; returns how to stop. Only for «ИИ на
+   * связи» (1.7.0): updates can be missed over a reconnect, the watcher also asks `tops` every minute.
+   */
+  onMessage(fn: (chatId: string, m: TgMessage, out: boolean) => void): () => void;
+  /** The newest message id of each of these chats (one call to Telegram, up to 100 chats), by chat id. */
+  tops(peers: PeerRef[]): Promise<Map<string, number>>;
   close(): Promise<void>;
 }
 

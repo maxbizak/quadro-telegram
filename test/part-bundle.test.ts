@@ -1,5 +1,5 @@
 import { fork, type ChildProcess } from 'node:child_process';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -172,5 +172,15 @@ describe('the built part of «Telegram»', () => {
     for (const m of ['sendMessage', 'saveDraft', 'deleteMessages', 'react', 'forward', 'markRead', 'setAccess', 'setAllChats']) await expect(rpc.call('$mcp', { callId: m, method: m, params: {} })).rejects.toThrow(/Нет такого инструмента/);
     // The AI's send: a chat it may not read is refused before Telegram is asked.
     await expect(rpc.call('$mcp', { callId: 's1', method: 'send', params: { chat: 'Мама', text: 'привет' } })).rejects.toThrow(/не разрешён/);
+  });
+
+  it('«ИИ на связи»: the part puts listen.mjs of its version into its data folder; telegram_listen gives its command', async () => {
+    expect(readFileSync(join(dataDir, 'listen.mjs'), 'utf8')).toBe(readFileSync(join(__dirname, '..', 'pc', 'listen.mjs'), 'utf8'));
+    const r = (await rpc.call('$mcp', { callId: 'l1', method: 'listen', params: {} })) as { text: string; data: { command: string } };
+    expect(r.data.command).toBe(`node "${join(dataDir, 'listen.mjs')}"`);
+    expect(r.text).toMatch(/run_in_background/);
+    expect(r.text).toMatch(/ещё не включил «ИИ может писать»/);
+    // Not signed in: nothing watched, no ai-inbox.alive.
+    expect(existsSync(join(dataDir, 'ai-inbox.alive'))).toBe(false);
   });
 });

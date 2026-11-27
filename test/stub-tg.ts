@@ -74,6 +74,20 @@ export interface StubState {
   drafts?: Record<string, string>;
   /** The next send fails with this error code (a link lost midway…). */
   sendFails?: string;
+  /** «ИИ на связи»: who listens to Telegram's updates now; `push` — Telegram pushes a new message to them. */
+  listeners?: Array<(chatId: string, m: TgMessage, out: boolean) => void>;
+  /** The next `tops` fails (offline…). */
+  topsFails?: boolean;
+}
+
+/** Telegram «pushes» a new message: it is added to the chat and given to the update listeners (`silent` — the update is lost). */
+export function push(world: StubChat[], state: StubState, chatId: string, text: string, extra: Partial<TgMessage> & { out?: boolean; silent?: boolean } = {}): TgMessage {
+  const c = world.find((x) => x.id === chatId)!;
+  const { out = false, silent = false, ...rest } = extra;
+  const m: TgMessage = { id: Math.max(0, ...c.messages.map((x) => x.id)) + 1, date: SENT_AT, from: { id: '7', name: 'Заказчик', username: 'client' }, text, links: [], attachments: [], ...rest };
+  c.messages.push(m);
+  if (!silent) for (const fn of state.listeners ?? []) fn(chatId, m, out);
+  return m;
 }
 
 /** When the stand-in says a message was sent. */
@@ -82,6 +96,7 @@ export const SENT_AT = '2026-11-20T12:00:05.000Z';
 export function stubFactory(world: StubChat[] = stubWorld(), state: StubState = { calls: [], sessions: [], authorized: false, loggedOut: false }): { factory: TgFactory; state: StubState; world: StubChat[] } {
   const find = (peer: PeerRef) => world.find((c) => c.peer.type === peer.type && c.peer.id === peer.id) ?? null;
   state.sent ??= [];
+  state.listeners ??= [];
   state.drafts ??= {};
   const factory: TgFactory = async (o) => {
     state.calls.push(`connect ${o.apiId}`);
@@ -185,7 +200,27 @@ export function stubFactory(world: StubChat[] = stubWorld(), state: StubState = 
         if (size > d.maxBytes) throw new Error('TOO_LARGE');
         return { bytes: f.bytes, mime: f.mime, name: f.name, kind: m?.attachments[0]?.kind ?? 'document' } satisfies Downloaded;
       },
-      close: async () => void state.calls.push('close'),
+      onMessage: (fn) => {
+        state.calls.push('onMessage');
+        state.listeners!.push(fn);
+        return () => {
+          state.listeners = state.listeners!.filter((x) => x !== fn);
+        };
+      },
+      tops: async (peers) => {
+        state.calls.push(`tops ${peers.length}`);
+        if (state.topsFails) throw Object.assign(new Error('Нет связи с Telegram'), { code: 'OFFLINE' });
+        const out = new Map<string, number>();
+        for (const p of peers) {
+          const c = find(p);
+          if (c) out.set(c.id, Math.max(0, ...c.messages.map((m) => m.id)));
+        }
+        return out;
+      },
+      close: async () => {
+        state.calls.push('close');
+        state.listeners = [];
+      },
     };
     return api;
   };

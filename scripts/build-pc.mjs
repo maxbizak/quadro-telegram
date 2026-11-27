@@ -1,11 +1,11 @@
 // The part on the PC as one file of the package: pc/part.ts with GramJS and @quadrohub/pc-sdk bundled in, CommonJS
 // (an installed part's folder has no package.json: .cjs is read as CommonJS).
-//   node scripts/build-pc.mjs [outfile]   → dist/pc/part.cjs
+//   node scripts/build-pc.mjs [outfile]   → dist/pc/part.cjs (and dist/pc/listen.mjs beside it)
 // The part's process has no network of its own (the program's part-guard closes net, tls, http, WebSocket): teleproto's TCP,
 // proxy and socks routes are replaced by stubs — it talks through host.net.websocket (pc/host-websocket.ts).
 // No code made at run time: teleproto compiles its TL readers with `new Function` and falls back to reading field by field when
 // that throws — the bundle takes the fallback (the Catalog's review flags `new Function` as eval).
-import { readFileSync } from 'node:fs';
+import { copyFileSync, readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +50,8 @@ export async function buildPart(outfile = join(root, 'dist', 'pc', 'part.cjs')) 
     logLevel: 'warning',
     plugins: [stubs, noCodegen],
   });
+  // «ИИ на связи»: the listener the AI starts (plain Node, no dependencies) lies next to the part; the part copies it to its data folder.
+  copyFileSync(join(root, 'pc', 'listen.mjs'), join(dirname(outfile), 'listen.mjs'));
   return outfile;
 }
 

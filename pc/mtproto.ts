@@ -1,5 +1,6 @@
 import bigInt from 'big-integer';
 import { Api, Logger, TelegramClient, WebSocketTransport, password } from 'teleproto';
+import { NewMessage, type NewMessageEvent } from 'teleproto/events';
 import { LogLevel } from 'teleproto/extensions/Logger';
 import { StringSession } from 'teleproto/sessions';
 import { hostWebSocket, type OpenSocket, type WebSocketLike } from './host-websocket';
@@ -101,6 +102,14 @@ function nameOf(e: unknown): string {
   if (e instanceof Api.User) return [e.firstName, e.lastName].filter(Boolean).join(' ') || (e.username ? `@${e.username}` : `id${str(e.id)}`);
   if (e instanceof Api.Chat || e instanceof Api.Channel) return e.title;
   return '';
+}
+
+/** Our chat id (as chatOf makes it) of a message's or dialog's peer. */
+export function peerChatId(p: unknown): string | null {
+  if (p instanceof Api.PeerUser) return str(p.userId);
+  if (p instanceof Api.PeerChat) return `-${str(p.chatId)}`;
+  if (p instanceof Api.PeerChannel) return `-100${str(p.channelId)}`;
+  return null;
 }
 
 export function chatOf(entity: unknown, extra: { unread?: number; date?: number } = {}): TgChat | null {
@@ -409,6 +418,43 @@ export async function mtprotoClient(o: ClientOptions): Promise<TgApi> {
         if (!Buffer.isBuffer(bytes)) return null;
         const mime = kind === 'photo' ? 'image/jpeg' : (att.mime ?? 'application/octet-stream');
         return { bytes, mime, name: att.name ?? `${id}${kind === 'photo' ? '.jpg' : ''}`, kind } satisfies Downloaded;
+      }),
+    onMessage: (fn) => {
+      // teleproto's updates (its update manager catches up after a reconnect by pts); errors never leave the handler.
+      const event = new NewMessage({});
+      const handler = async (e: NewMessageEvent) => {
+        try {
+          const m = e.message;
+          const chatId = peerChatId(m.peerId);
+          if (!chatId) return;
+          // The sender's name: from the update's entities, else one lookup — not waited for long.
+          await within(m.getSender(), 10_000).catch(() => undefined);
+          const x = messageOf(m);
+          if (x) fn(chatId, x, !!m.out);
+        } catch {
+          // A message that cannot be read here: the watcher's minute check takes it from the history.
+        }
+      };
+      client.addEventHandler(handler, event);
+      return () => {
+        try {
+          client.removeEventHandler(handler, event);
+        } catch {
+          // a destroyed client
+        }
+      };
+    },
+    tops: (peers) =>
+      guard(async () => {
+        const out = new Map<string, number>();
+        if (!peers.length) return out;
+        // messages.getPeerDialogs: exactly these chats (archived ones too), each with its top message — one call.
+        const r = await client.invoke(new Api.messages.GetPeerDialogs({ peers: peers.slice(0, 100).map((p) => inputPeer(p)) }));
+        for (const d of r.dialogs) {
+          const id = d instanceof Api.Dialog ? peerChatId(d.peer) : null;
+          if (id && d instanceof Api.Dialog) out.set(id, d.topMessage);
+        }
+        return out;
       }),
     close: async () => {
       alive = false;

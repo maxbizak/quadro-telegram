@@ -1,5 +1,8 @@
 import './env';
+import { copyFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { connect, type PartHostApi } from '@quadrohub/pc-sdk';
+import { INBOX, Inbox } from './inbox';
 import { mtprotoFactory } from './mtproto';
 import { TelegramService, type PartFiles } from './service';
 import { publisherKeysOf } from './publisher';
@@ -28,12 +31,31 @@ function filesOf(host: Host): PartFiles | undefined {
   };
 }
 
+/**
+ * «ИИ на связи»: listen.mjs of this version (bundled next to the part) into the data folder, where the AI starts it — copied on
+ * every start, so it always matches the part that writes the inbox. `from` — the part's own folder.
+ */
+export function installListener(dataDir: string, from: string = typeof __dirname === 'string' ? __dirname : ''): boolean {
+  const src = join(from, INBOX.listener);
+  if (!from || !existsSync(src)) return false;
+  try {
+    copyFileSync(src, join(dataDir, INBOX.listener));
+    return true;
+  } catch (e) {
+    console.error(`[ИИ на связи] listen.mjs не скопировать: ${(e as Error).message}`);
+    return false;
+  }
+}
+
 /** `sealer` — Windows' sealing if this program has it (by default the host's, if any). */
 export function serveTelegram(host: Host, factory?: TgFactory, sealer: Host['secrets'] | null = host.secrets ?? null): TelegramService {
   const store = new Store(host.app.dataDir, sealer);
   const open = host.net?.websocket;
+  installListener(host.app.dataDir);
   const service = new TelegramService({
     store,
+    inbox: new Inbox(host.app.dataDir),
+    log: (text) => console.error(text),
     files: filesOf(host),
     publisherKeys: () => publisherKeysOf(host.app.config),
     onRead: (entry) => host.events.emit('read', entry),
@@ -87,8 +109,12 @@ export function serveTelegram(host: Host, factory?: TgFactory, sealer: Host['sec
     host.mcp.handle('worksNote', (x, ctx) => service.aiWorksNote(x, ctx?.signal));
     host.mcp.handle('works', (x) => service.aiWorks(x));
     host.mcp.handle('send', (x, ctx) => service.aiSend(x, ctx?.signal));
+    host.mcp.handle('listen', () => service.aiListen());
   }
-  host.lifecycle.onStop(() => service.stop());
+  host.lifecycle.onStop(async () => {
+    service.stopWatching();
+    await service.stop();
+  });
   return service;
 }
 
@@ -99,8 +125,10 @@ async function main(): Promise<void> {
     () => true,
     () => false,
   );
-  serveTelegram(host, undefined, sealOk ? host.secrets : null);
+  const service = serveTelegram(host, undefined, sealOk ? host.secrets : null);
   host.lifecycle.ready();
+  // «ИИ на связи»: with a saved session the chats with «ИИ может писать» are watched from the start (pc.background keeps the part).
+  void service.startWatching().catch((e: unknown) => console.error(`[ИИ на связи] не запустить: ${(e as Error).message}`));
 }
 
 // Started by the program (Node's IPC channel); imported by tests — nothing runs.

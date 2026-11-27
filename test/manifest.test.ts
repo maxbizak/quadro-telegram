@@ -39,7 +39,7 @@ describe('manifest', () => {
       // The Catalog fails a read-only tool whose words say it changes something (ai_tool_reads_and_writes).
       expect(JSON.stringify([t.description, t.inputSchema ?? {}]), t.name).not.toMatch(/(?<![а-яё])(удаля(ет|ют)|отправля(ет|ют)|отправ(ит|ят|ить)|меня(ет|ют)|изменя(ет|ют)|созда(ёт|ет|ют))(?![а-яё])/i);
     }
-    expect(manifest.permissions).toEqual(['pc.files.own', 'pc.files.pick', 'net:*.web.telegram.org', 'pc.mcp']);
+    expect(manifest.permissions).toEqual(['pc.files.own', 'pc.files.pick', 'net:*.web.telegram.org', 'pc.mcp', 'pc.background']);
     expect(manifest.mcp.instructions).not.toMatch(/только чтение/);
   });
 });
