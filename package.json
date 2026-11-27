@@ -1,7 +1,7 @@
 {
   "name": "quadro-telegram",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "«Telegram» — пакет Quadro Hub (quadro.telegram): ИИ владельца читает открытые им чаты Telegram и пишет туда, где он разрешил (иначе — черновик); клиент MTProto на ПК",
   "type": "module",
   "scripts": {
