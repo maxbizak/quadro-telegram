@@ -6,7 +6,7 @@
 //   2) «Без входа — по выгрузке…», the chat in «Доступ для ИИ» closed until the person allows it;
 //   3) as the AI (MCP over a key given this package): telegram_chats / telegram_search / telegram_messages read the export, marked
 //      «по выгрузке от …», the search's table data carries exportedAt; telegram_file shows the picture of #412 read in the
-//      export's folder; «Что читал ИИ» shows the reads;
+//      export's folder; «Что делал ИИ» shows the reads;
 //   4) «Выгрузка»: the chat «с картинками»; «Убрать все выгрузки» — the AI loses the chat at once.
 //
 //   QUADRO_PROBE_LOGIN=test_owner:<password> QUADRO_DEV_PACKAGES=<this folder>\dist QUADRO_PROBE_RELAY=1 PROBE_OUT=<folder> \
@@ -116,8 +116,8 @@ module.exports = async (probe) => {
   if (pic.result?.isError || images.length !== 1 || !/по выгрузке от/.test(textOf(pic))) throw new Error('telegram_file без картинки из папки выгрузки: ' + JSON.stringify(pic).slice(0, 300));
   await shot(`${OUT}/export-after-ai.png`);
 
-  // «Что читал ИИ» — the reads came by themselves.
-  await inFrame(`[...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent.trim() === 'Что читал ИИ').click()`);
+  // «Что делал ИИ» — the reads came by themselves.
+  await inFrame(`[...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent.trim() === 'Что делал ИИ').click()`);
   await has('Искал «оплат»');
   await shot(`${OUT}/export-journal.png`);
 

@@ -4,11 +4,12 @@ import { LogLevel } from 'teleproto/extensions/Logger';
 import { StringSession } from 'teleproto/sessions';
 import { hostWebSocket, type OpenSocket, type WebSocketLike } from './host-websocket';
 import { linksOf } from './links';
-import type { AttachmentKind, ChatKind, Downloaded, LoginState, Me, PeerRef, ReadOptions, SearchOptions, TgApi, TgAttachment, TgChat, TgFactory, TgMessage } from './types';
+import type { AttachmentKind, ChatKind, Downloaded, LoginState, Me, PeerRef, ReadOptions, SearchOptions, TgApi, TgAttachment, TgChat, TgFactory, TgFound, TgMessage } from './types';
 
 // The person's Telegram account through teleproto (MTProto, MIT; the maintained fork of GramJS): like Telegram Web, over WebSocket
-// to *.web.telegram.org, opened by the program. Only reading calls are used here: dialogs, history, search, files — and signing in
-// (code or QR). Nothing sends, deletes, reads-out or reacts.
+// to *.web.telegram.org, opened by the program. The calls used here: signing in (code or QR), dialogs, history, search (one chat or
+// all), files — and since 1.6.0 a text message (messages.sendMessage) or a draft (messages.saveDraft). Nothing deletes, edits,
+// forwards, reads-out or reacts.
 
 /** teleproto's WebSocket route, through the program's sockets (teleproto picks Telegram Web's addresses itself). */
 class ProgramWebSocket extends WebSocketTransport {
@@ -48,7 +49,11 @@ export class TgError extends Error {
 /** Telegram's error codes in words for a person. */
 export function tgError(e: unknown): Error {
   const raw = (e as { errorMessage?: string; message?: string })?.errorMessage ?? (e as Error)?.message ?? String(e);
-  const flood = /FLOOD_WAIT_(\d+)/.exec(raw) ?? (/A wait of (\d+) seconds/.exec(raw) as RegExpExecArray | null);
+  // teleproto's waits: errorMessage «FLOOD», the seconds in its words («Please wait 40 seconds…», «Slowmode is enabled…»).
+  const said = `${raw} ${(e as Error)?.message ?? ''}`;
+  const slow = /SLOWMODE_WAIT_(\d+)/.exec(said) ?? /Slowmode is enabled in this chat: wait (\d+) seconds/.exec(said);
+  if (slow) return new TgError(`В этом чате медленный режим: следующее сообщение — через ${slow[1]} с`, 'SLOWMODE_WAIT');
+  const flood = /FLOOD_WAIT_(\d+)/.exec(said) ?? /(?:A wait of|Please wait) (\d+) seconds/.exec(said);
   if (flood) return new TgError(`Telegram просит подождать ${flood[1]} с — попробуйте позже`, 'FLOOD_WAIT');
   const words: Record<string, string> = {
     PHONE_NUMBER_INVALID: 'Неверный номер телефона: нужен полный номер с кодом страны, например +79991234567',
@@ -66,7 +71,19 @@ export function tgError(e: unknown): Error {
     CHANNEL_PRIVATE: 'Нет доступа к этому чату',
     CHAT_ADMIN_REQUIRED: 'Нет прав на это в чате',
     MSG_ID_INVALID: 'Нет такого сообщения',
+    REPLY_MESSAGE_ID_INVALID: 'Нет сообщения, на которое нужно ответить',
+    CHAT_WRITE_FORBIDDEN: 'В этот чат писать нельзя: нет прав',
+    CHAT_SEND_PLAIN_FORBIDDEN: 'В этом чате нельзя отправлять текст',
+    CHAT_RESTRICTED: 'Чат ограничен — писать в него нельзя',
+    USER_BANNED_IN_CHANNEL: 'Этому аккаунту запрещено писать в группы и каналы',
+    PEER_FLOOD: 'Telegram ограничил отправку с этого аккаунта (похоже на спам) — подождите и не отправляйте много подряд',
+    MESSAGE_TOO_LONG: 'Сообщение длиннее, чем позволяет Telegram',
+    YOU_BLOCKED_USER: 'Владелец заблокировал этого человека — сообщение не отправить',
+    USER_IS_BLOCKED: 'Этот человек заблокировал владельца — сообщение не отправить',
+    PRIVACY_PREMIUM_REQUIRED: 'Этот человек принимает сообщения только от Telegram Premium',
   };
+  // Paid messages: teleproto says «FORBIDDEN» with the words «…per message, but the `allow_paid_stars`…». Never paid by the AI.
+  if (/ALLOW_PAYMENT_REQUIRED|allow_paid_stars/.test(said)) return new TgError('Этот человек берёт плату (звёзды Telegram) за сообщения — такое сообщение отправляет только сам владелец', 'ALLOW_PAYMENT_REQUIRED');
   for (const [code, text] of Object.entries(words)) if (raw.includes(code)) return new TgError(text, code);
   return e instanceof Error ? e : new Error(raw);
 }
@@ -333,10 +350,40 @@ export async function mtprotoClient(o: ClientOptions): Promise<TgApi> {
           return x ? [x] : [];
         });
       }),
+    searchAll: (query, s: SearchOptions) =>
+      guard(async () => {
+        // messages.searchGlobal (no chat): private chats, groups and channels of the account, each message with its chat.
+        const list = await client.getMessages(undefined, { search: query, limit: s.limit, ...(s.toMs ? { offsetDate: Math.floor(s.toMs / 1000) } : {}) });
+        const out: TgFound[] = [];
+        for (const m of list) {
+          if (s.fromMs && (m.date ?? 0) * 1000 < s.fromMs) continue;
+          const chat = chatOf((m as unknown as { chat?: unknown }).chat);
+          const message = messageOf(m);
+          if (chat && message) out.push({ chat, message });
+        }
+        return out;
+      }),
     message: (peer, id) =>
       guard(async () => {
         const [m] = await client.getMessages(inputPeer(peer), { ids: [id] });
         return m ? messageOf(m) : null;
+      }),
+    send: (peer, text, s) =>
+      guard(async () => {
+        // The text as it is (parseMode false): what the AI wrote is what the chat gets, no Markdown turned into formatting.
+        const m = await client.sendMessage(inputPeer(peer), { message: text, parseMode: false, ...(s.replyTo ? { replyTo: s.replyTo } : {}) });
+        return { id: m.id, date: iso(m.date) ?? new Date().toISOString() };
+      }),
+    draft: (peer) =>
+      guard(async () => {
+        const r = await client.invoke(new Api.messages.GetPeerDialogs({ peers: [inputPeer(peer)] }));
+        const d = r.dialogs[0];
+        const draft = d instanceof Api.Dialog ? d.draft : undefined;
+        return draft instanceof Api.DraftMessage ? draft.message : '';
+      }),
+    saveDraft: (peer, text, s) =>
+      guard(async () => {
+        await client.invoke(new Api.messages.SaveDraft({ peer: inputPeer(peer), message: text, ...(s.replyTo ? { replyTo: new Api.InputReplyToMessage({ replyToMsgId: s.replyTo }) } : {}) }));
       }),
     download: (peer, id, d) =>
       guard(async () => {

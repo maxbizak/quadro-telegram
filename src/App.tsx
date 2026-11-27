@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Check, ClipboardList, Copy, ExternalLink, WifiOff, FileArchive, FolderOpen, History, KeyRound, LogOut, Megaphone, MessageCircle, RefreshCw, Search, ShieldCheck, Trash2, Upload, User, Users } from 'lucide-react';
+import { Bot, Check, ClipboardList, Copy, ExternalLink, Eye, WifiOff, FileArchive, FolderOpen, History, KeyRound, LogOut, Megaphone, MessageCircle, RefreshCw, Search, ShieldCheck, Trash2, Upload, User, Users } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import { errorText, quadro, useOnline, usePcEvents, useQuadro } from './quadro';
 
 // «Telegram»'s screen in Hub's sandbox. Everything goes to its own part on this PC (quadro.pc.call): the keys of my.telegram.org,
-// the sign-in (phone, code, cloud password — typed here by the person, never seen by the AI), which chats the AI may read, and
-// what it read. Nothing of Telegram is stored in Hub.
+// the sign-in (phone, code, cloud password — typed here by the person, never seen by the AI), which chats the AI may read (or all
+// but the closed ones) and where it sends by itself, and what it did. Nothing of Telegram is stored in Hub.
 
 type Kind = 'user' | 'bot' | 'group' | 'channel';
 type Status = {
@@ -18,10 +18,15 @@ type Status = {
   me: { name: string; username?: string } | null;
   step: 'code' | 'qr' | 'password' | 'done' | null;
   allowed: number;
+  /** «ИИ видит все чаты» (1.6.0): every chat but the closed ones; how many are closed, where the AI sends by itself. */
+  allChats?: boolean;
+  closed?: number;
+  writable?: number;
   /** Loaded exports of Telegram Desktop (no sign-in, no keys). */
   exports?: { chats: number; exportedAt: string | null };
 };
-type Chat = { id: string; kind: Kind; title: string; username?: string; unread?: number; lastAt?: string; allowed: boolean; source?: 'export'; exportedAt?: string; messages?: number };
+/** `allowed` — the AI reads it now; `write` — «ИИ может писать»: telegram_send sends there by itself (elsewhere a draft). */
+type Chat = { id: string; kind: Kind; title: string; username?: string; unread?: number; lastAt?: string; allowed: boolean; write?: boolean; source?: 'export'; exportedAt?: string; messages?: number };
 type ExportChat = { id: string; kind: Kind; title: string; exportedAt: string; messages: number; firstAt: string | null; lastAt: string | null; withFiles?: boolean; allowed: boolean };
 /** The export being read by the part (the program reads the picked folder or file where it lies). */
 type ImportJob = {
@@ -39,7 +44,7 @@ type ImportJob = {
   error: string | null;
 };
 type FileAccess = { read: boolean; folder: boolean };
-type Read = { at: string; tool: string; chats: string[]; messages: number; files: number; bytes: number; query?: string; rows?: number; error?: string };
+type Read = { at: string; tool: string; chats: string[]; messages: number; files: number; bytes: number; query?: string; rows?: number; sent?: 'message' | 'draft'; chars?: number; error?: string };
 type Login = { step: 'code' | 'qr' | 'password' | 'done' | 'error'; viaApp?: boolean; hint?: string; wrong?: boolean; url?: string; expiresMs?: number; message?: string };
 type Tab = 'access' | 'works' | 'journal' | 'export' | 'account';
 
@@ -50,7 +55,8 @@ const KIND: Record<Kind, { label: string; icon: typeof User }> = {
   group: { label: 'Группа', icon: Users },
   channel: { label: 'Канал', icon: Megaphone },
 };
-const TOOL: Record<string, string> = { chats: 'Список чатов', messages: 'Читал сообщения', search: 'Искал', file: 'Открыл файл', works_note: 'Записал в учёт работ', works: 'Смотрел учёт работ' };
+const TOOL: Record<string, string> = { chats: 'Список чатов', messages: 'Читал сообщения', search: 'Искал', file: 'Открыл файл', works_note: 'Записал в учёт работ', works: 'Смотрел учёт работ', send: 'Отправил сообщение' };
+const toolName = (r: Read) => (r.tool !== 'send' ? (TOOL[r.tool] ?? r.tool) : r.error ? 'Не отправил' : r.sent === 'draft' ? 'Оставил черновик' : 'Отправил сообщение');
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 const kb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} КБ` : `${(n / 1048576).toFixed(1)} МБ`);
 const day = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' }) : '');
@@ -85,7 +91,7 @@ function Header() {
   return (
     <header>
       <h1>Telegram</h1>
-      <p className="q-muted">Неофициальное приложение, использует Telegram API. Ваш ИИ читает только чаты, которые вы отметите. Всё остаётся на этом ПК.</p>
+      <p className="q-muted">Неофициальное приложение, использует Telegram API. Ваш ИИ читает только чаты, которые вы ему откроете, а пишет сам только туда, где вы разрешите. Всё остаётся на этом ПК.</p>
     </header>
   );
 }
@@ -97,7 +103,7 @@ function Offline() {
       <WifiOff size={18} className="q-muted" />
       <div className="tg-grow">
         <b>Нет интернета</b>
-        <p className="q-muted">Вход в Telegram и чаты аккаунта подождут сети, ИИ тоже подключится, когда она вернётся. Без сети работают выгрузки, «Доступ для ИИ», «Работы» и «Что читал ИИ».</p>
+        <p className="q-muted">Вход в Telegram и чаты аккаунта подождут сети, ИИ тоже подключится, когда она вернётся. Без сети работают выгрузки, «Доступ для ИИ», «Работы» и «Что делал ИИ».</p>
       </div>
     </section>
   );
@@ -489,7 +495,7 @@ function QuadroKeysButton({ onDone }: { onDone: () => void }) {
 }
 
 /**
- * The chats, «Что читал ИИ» and the exports: with the signed-in account, or with exports of Telegram Desktop only (no sign-in) —
+ * The chats, «Что делал ИИ» and the exports: with the signed-in account, or with exports of Telegram Desktop only (no sign-in) —
  * then «Аккаунт» gives way to «Войти в Telegram».
  */
 function Workspace({ status, onChanged, onOwnKeys, onLogin }: { status: Status; onChanged: () => void; onOwnKeys: () => void; onLogin: () => void }) {
@@ -499,7 +505,7 @@ function Workspace({ status, onChanged, onOwnKeys, onLogin }: { status: Status; 
   const tabs: Array<readonly [Tab, string]> = [
     ['access', 'Доступ для ИИ'],
     ['works', 'Работы'],
-    ['journal', 'Что читал ИИ'],
+    ['journal', 'Что делал ИИ'],
     ['export', 'Выгрузка'],
   ];
   if (live) tabs.push(['account', 'Аккаунт']);
@@ -529,7 +535,7 @@ function Workspace({ status, onChanged, onOwnKeys, onLogin }: { status: Status; 
           </button>
         ))}
       </div>
-      {tab === 'access' && <Access onChanged={onChanged} />}
+      {tab === 'access' && <Access status={status} onChanged={onChanged} />}
       {tab === 'works' && <Works />}
       {tab === 'journal' && <Journal initial={journalSeen} onLoaded={setJournalSeen} />}
       {tab === 'export' && <Exports onChanged={onChanged} onAccess={() => setTab('access')} />}
@@ -538,11 +544,20 @@ function Workspace({ status, onChanged, onOwnKeys, onLogin }: { status: Status; 
   );
 }
 
-function Access({ onChanged }: { onChanged: () => void }) {
+type AccessFilter = 'all' | 'allowed' | 'closed' | 'write' | 'user' | 'group' | 'channel' | 'bot';
+
+/**
+ * «Доступ для ИИ»: «ИИ видит все чаты» on top (on — every chat, new ones too, but the closed ones; off — only the ticked ones),
+ * then each chat with two switches — the AI reads it; «ИИ может писать» (it sends there by itself; elsewhere it only leaves a
+ * draft). Writing is offered only where the AI reads, and never in a chat of an export.
+ */
+function Access({ status, onChanged }: { status: Status; onChanged: () => void }) {
+  const all = !!status.allChats;
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<'all' | 'allowed' | 'user' | 'group' | 'channel' | 'bot'>('all');
+  const [kind, setKind] = useState<AccessFilter>('all');
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
   const [error, setError] = useState('');
   const load = useCallback(async (refresh = false) => {
     setError('');
@@ -553,12 +568,27 @@ function Access({ onChanged }: { onChanged: () => void }) {
     }
   }, []);
   useEffect(() => void load(), [load]);
-  const toggle = async (chat: Chat) => {
+  const change = async (chat: Chat, to: { allowed?: boolean; write?: boolean }) => {
     setBusy(chat.id);
     setError('');
     try {
-      await pc('setAccess', { id: chat.id, allowed: !chat.allowed });
-      setChats((list) => (list ?? []).map((c) => (c.id === chat.id ? { ...c, allowed: !c.allowed } : c)));
+      await pc('setAccess', { id: chat.id, ...to });
+      // Closing a chat takes «ИИ может писать» away too.
+      setChats((list) => (list ?? []).map((c) => (c.id === chat.id ? { ...c, ...to, ...(to.allowed === false ? { write: false } : {}) } : c)));
+      onChanged();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const setAll = async (on: boolean) => {
+    setBusy('all');
+    setError('');
+    try {
+      await pc('setAllChats', { on });
+      setConfirmAll(false);
+      await load();
       onChanged();
     } catch (e) {
       setError(errorText(e));
@@ -568,23 +598,58 @@ function Access({ onChanged }: { onChanged: () => void }) {
   };
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (chats ?? []).filter((c) => (kind === 'all' ? true : kind === 'allowed' ? c.allowed : c.kind === kind) && (!q || c.title.toLowerCase().includes(q) || c.username?.toLowerCase().includes(q)));
+    const fits = (c: Chat) => (kind === 'all' ? true : kind === 'allowed' ? c.allowed : kind === 'closed' ? !c.allowed : kind === 'write' ? !!c.write : c.kind === kind);
+    return (chats ?? []).filter((c) => fits(c) && (!q || c.title.toLowerCase().includes(q) || c.username?.toLowerCase().includes(q)));
   }, [chats, query, kind]);
-  const allowed = (chats ?? []).filter((c) => c.allowed).length;
+  const list = chats ?? [];
+  const open = list.filter((c) => c.allowed).length;
+  const writing = list.filter((c) => c.write).length;
   return (
     <section className="q-stack">
       <div className="q-card q-stack">
+        <div className="tg-chat">
+          <Eye size={18} className={all ? 'tg-accent' : 'q-muted'} />
+          <div className="tg-grow">
+            <div className="tg-name">ИИ видит все чаты</div>
+            <div className="q-subtle">{all ? 'ИИ читает все ваши чаты, новые тоже, кроме закрытых ниже.' : 'Выключено: ИИ читает только чаты, отмеченные ниже.'}</div>
+          </div>
+          <label className="tg-switch">
+            <input type="checkbox" role="switch" aria-label="ИИ видит все чаты" checked={all} disabled={busy === 'all'} onChange={() => (all ? void setAll(false) : setConfirmAll(true))} />
+            <span aria-hidden="true" />
+            <span className="tg-switch-label">{all ? 'Включено' : 'Выключено'}</span>
+          </label>
+        </div>
+        {confirmAll && !all && (
+          <div className="q-stack tg-confirm">
+            <p>ИИ сможет читать все ваши чаты — личные, группы, каналы и ботов, в том числе новые. Чаты, которые вы уже закрыли, останутся закрытыми; закрыть другие можно в списке ниже.</p>
+            <div className="q-row">
+              <button type="button" className="q-btn q-btn-primary" disabled={busy === 'all'} onClick={() => void setAll(true)}>
+                Включить
+              </button>
+              <button type="button" className="q-btn" onClick={() => setConfirmAll(false)}>
+                Отмена
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="q-card q-stack">
         <p className="q-muted">
-          Отметьте чаты, которые ИИ может читать — вместе с файлами, картинками и ссылками. По умолчанию — ни одного. Остальные чаты ИИ не видит, даже их названия.
+          {all
+            ? 'Закройте чаты, которые ИИ видеть нельзя: их он не видит, даже названия.'
+            : 'Отметьте чаты, которые ИИ может читать — вместе с файлами, картинками и ссылками. По умолчанию — ни одного. Остальные чаты ИИ не видит, даже их названия.'}
         </p>
+        <p className="q-muted">«ИИ может писать» — в этот чат ИИ отправляет сообщения сам, когда вы его попросите. В остальных открытых чатах он только оставляет черновик, а отправляете вы.</p>
         <div className="tg-filters">
           <label className="tg-search">
             <Search size={16} className="q-muted" />
             <input className="q-input" aria-label="Найти чат" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Найти чат" />
           </label>
-          <select className="q-select tg-kind" aria-label="Какие чаты" value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+          <select className="q-select tg-kind" aria-label="Какие чаты" value={kind} onChange={(e) => setKind(e.target.value as AccessFilter)}>
             <option value="all">Все чаты</option>
-            <option value="allowed">Разрешённые ИИ</option>
+            <option value="allowed">{all ? 'Открытые ИИ' : 'Разрешённые ИИ'}</option>
+            <option value="closed">Закрытые</option>
+            <option value="write">ИИ пишет сам</option>
             <option value="group">Группы</option>
             <option value="user">Личные</option>
             <option value="channel">Каналы</option>
@@ -594,7 +659,9 @@ function Access({ onChanged }: { onChanged: () => void }) {
             <RefreshCw size={16} /> Обновить
           </button>
         </div>
-        <p className="q-subtle">Разрешено ИИ: {allowed}</p>
+        <p className="q-subtle">
+          {all ? `ИИ видит все чаты${list.length - open ? `, кроме ${list.length - open}` : ''}` : `Разрешено ИИ: ${open}`} · пишет сам: {writing}
+        </p>
       </div>
       {error && (
         <p className="tg-error" role="alert">
@@ -610,7 +677,7 @@ function Access({ onChanged }: { onChanged: () => void }) {
           {shown.map((c) => {
             const K = KIND[c.kind];
             return (
-              <li key={c.id} className="tg-chat">
+              <li key={c.id} className="tg-chat tg-access">
                 <K.icon size={18} className={c.allowed ? 'tg-accent' : 'q-muted'} />
                 <div className="tg-grow">
                   <div className="tg-name">{c.title}</div>
@@ -620,11 +687,20 @@ function Access({ onChanged }: { onChanged: () => void }) {
                     {c.source === 'export' ? ` · выгрузка от ${day(c.exportedAt)}${c.messages ? ` · ${c.messages} сообщ.` : ''}` : c.lastAt ? ` · ${when(c.lastAt)}` : ''}
                   </div>
                 </div>
-                <label className="tg-switch">
-                  <input type="checkbox" role="switch" aria-label={`ИИ может читать «${c.title}»`} checked={c.allowed} disabled={busy === c.id} onChange={() => void toggle(c)} />
-                  <span aria-hidden="true" />
-                  <span className="tg-switch-label">{c.allowed ? 'ИИ читает' : 'Закрыт'}</span>
-                </label>
+                <div className="tg-switches">
+                  <label className="tg-switch">
+                    <input type="checkbox" role="switch" aria-label={`ИИ может читать «${c.title}»`} checked={c.allowed} disabled={busy === c.id} onChange={() => void change(c, { allowed: !c.allowed })} />
+                    <span aria-hidden="true" />
+                    <span className="tg-switch-label">{c.allowed ? 'ИИ читает' : 'Закрыт'}</span>
+                  </label>
+                  {c.allowed && c.source !== 'export' && (
+                    <label className="tg-switch">
+                      <input type="checkbox" role="switch" aria-label={`ИИ может писать в «${c.title}»`} checked={!!c.write} disabled={busy === c.id} onChange={() => void change(c, { write: !c.write })} />
+                      <span aria-hidden="true" />
+                      <span className="tg-switch-label">{c.write ? 'Пишет сам' : 'Черновик'}</span>
+                    </label>
+                  )}
+                </div>
               </li>
             );
           })}
@@ -660,14 +736,14 @@ function Journal({ initial, onLoaded }: { initial: Read[] | null; onLoaded: (r: 
   };
   return (
     <section className="q-stack">
-      <p className="q-muted">Каждое обращение ИИ к Telegram: когда, что делал, в каких чатах и сколько. Само содержимое сюда не пишется. Журнал хранится только на этом ПК.</p>
+      <p className="q-muted">Каждое обращение ИИ к Telegram: когда, что делал — читал, искал, отправлял, оставлял черновик, — в каких чатах и сколько. Само содержимое сюда не пишется. Журнал хранится только на этом ПК.</p>
       {error && <p className="tg-error">{error}</p>}
       {!list ? (
         <p className="q-muted">Загружаю…</p>
       ) : list.length === 0 ? (
         <div className="q-card tg-center">
           <History size={24} className="q-muted" />
-          <h2>ИИ ещё ничего не читал</h2>
+          <h2>ИИ ещё ничего не делал</h2>
         </div>
       ) : (
         <>
@@ -677,12 +753,12 @@ function Journal({ initial, onLoaded }: { initial: Read[] | null; onLoaded: (r: 
                 <span className="q-subtle tg-time">{when(r.at)}</span>
                 <div className="tg-grow">
                   <div>
-                    <b>{TOOL[r.tool] ?? r.tool}</b>
+                    <b>{toolName(r)}</b>
                     {r.query ? ` «${r.query}»` : ''}
                     {r.chats.length ? ` — ${r.chats.map((c) => `«${c}»`).join(', ')}` : ''}
                   </div>
                   <div className="q-subtle">
-                    {r.error ? <span className="tg-error">Отказ: {r.error}</span> : [r.messages ? `${r.messages} сообщ.` : '', r.rows ? `строк: ${r.rows}` : '', r.files ? `${r.files} файл` : '', r.bytes ? kb(r.bytes) : ''].filter(Boolean).join(' · ')}
+                    {r.error ? <span className="tg-error">Отказ: {r.error}</span> : [r.messages ? `${r.messages} сообщ.` : '', r.rows ? `строк: ${r.rows}` : '', r.files ? `${r.files} файл` : '', r.chars ? `знаков: ${r.chars}` : '', !r.sent && r.bytes ? kb(r.bytes) : ''].filter(Boolean).join(' · ')}
                   </div>
                 </div>
               </li>
@@ -1205,8 +1281,8 @@ function Account({ status, onChanged, onOwnKeys }: { status: Status; onChanged: 
       <div className="q-card q-stack">
         <h2>Как спросить ИИ</h2>
         <p className="q-muted">
-          Подключите свой ИИ к Quadro Hub и разрешите ему приложение «Telegram». ИИ увидит инструменты <code>telegram_chats</code>, <code>telegram_messages</code>, <code>telegram_search</code> и <code>telegram_file</code> — только для чтения
-          разрешённых чатов. Например:
+          Подключите свой ИИ к Quadro Hub и разрешите ему приложение «Telegram». ИИ увидит инструменты <code>telegram_chats</code>, <code>telegram_messages</code>, <code>telegram_search</code> и <code>telegram_file</code> — для чтения
+          открытых ему чатов — и <code>telegram_send</code>: сам он отправляет только в чаты, где вы включили «ИИ может писать», в остальных оставляет черновик. Например:
         </p>
         <textarea className="q-textarea" readOnly rows={3} value={EXAMPLE} aria-label="Пример просьбы к ИИ" onFocus={(e) => e.currentTarget.select()} />
       </div>
@@ -1214,7 +1290,8 @@ function Account({ status, onChanged, onOwnKeys }: { status: Status; onChanged: 
         <h2>Аккаунт</h2>
         <p className="q-muted">
           Вход: {status.me?.name}
-          {status.me?.username ? ` (@${status.me.username})` : ''} · разрешено чатов: {status.allowed}
+          {status.me?.username ? ` (@${status.me.username})` : ''} · {status.allChats ? `ИИ видит все чаты${status.closed ? `, кроме закрытых: ${status.closed}` : ''}` : `разрешено чатов: ${status.allowed}`}
+          {status.writable ? ` · пишет сам: ${status.writable}` : ''}
         </p>
         {!confirm ? (
           <div>
@@ -1224,9 +1301,9 @@ function Account({ status, onChanged, onOwnKeys }: { status: Status; onChanged: 
           </div>
         ) : (
           <div className="q-stack tg-confirm">
-            <p>Сессия закроется в Telegram (исчезнет из «Устройств») и будет удалена с этого ПК. ИИ больше ничего не прочитает, пока вы не войдёте снова.</p>
+            <p>Сессия закроется в Telegram (исчезнет из «Устройств») и будет удалена с этого ПК. ИИ больше ничего не прочитает и не отправит, пока вы не войдёте снова.</p>
             <label className="q-row">
-              <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Удалить также список разрешённых чатов и журнал
+              <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Удалить также доступ для ИИ и журнал
               {status.keys === 'own' ? ', свои api_id и api_hash' : ''}
             </label>
             <div className="q-row">

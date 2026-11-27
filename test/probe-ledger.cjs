@@ -5,7 +5,7 @@
 //      evidence #430, #431 «unpaid» without evidence (→ «неизвестно»); telegram_works shows the open rows and the unpaid sums;
 //   3) the person, tab «Работы»: the rows, «Не оплачено по людям», marks #430 «Оплачено»; the AI's next note on #430 does not
 //      change it, telegram_works says «отметил человек»;
-//   4) «Что читал ИИ»: «Записал в учёт работ» with the number of rows — no sums, no names;
+//   4) «Что делал ИИ»: «Записал в учёт работ» with the number of rows — no sums, no names;
 //   5) the screen «Работы и оплата» in Hub: «Учёт работ» (quadro.tools.call('works') — the part's own method) draws the ledger.
 //
 //   QUADRO_PROBE_LOGIN=test_owner:<password> QUADRO_DEV_PACKAGES=<this folder>\dist QUADRO_PROBE_RELAY=1 PROBE_OUT=<folder> \
@@ -125,8 +125,8 @@ module.exports = async (probe) => {
     await has('Оплаченные');
     await shot(`${OUT}/ledger-marked.png`);
 
-    // 4) «Что читал ИИ»: the count only.
-    await tab('Что читал ИИ');
+    // 4) «Что делал ИИ»: the count only.
+    await tab('Что делал ИИ');
     await has('Записал в учёт работ');
     const journal = await inFrame(`[...document.querySelectorAll('.tg-read')].map((li) => li.innerText.replace(/\\s+/g, ' ')).join(' | ')`);
     log('JOURNAL', journal.slice(0, 300));

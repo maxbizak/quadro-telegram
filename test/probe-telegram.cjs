@@ -3,7 +3,7 @@
 //     --port 5291 --path p/quadro.telegram --steps test/probe-telegram.cjs   (the copy started with HUB_DEV_PACKAGES=<this folder>)
 // 1) in a browser (no program): the screen says it works in the program;
 // 2) with a stand-in of the program's bridge to the part (made-up account, never a real Telegram): keys → phone → code → cloud
-//    password → «Доступ для ИИ» (allow two chats) → «Что читал ИИ» (a read arrives live) → «Аккаунт» → «Выйти».
+//    password → «Доступ для ИИ» (allow two chats) → «Что делал ИИ» (a read arrives live) → «Аккаунт» → «Выйти».
 /* eslint-disable */
 const OUT = process.env.PROBE_OUT || '.';
 
@@ -144,9 +144,9 @@ module.exports = async (probe) => {
   await inFrame(`(() => { const s = document.querySelector('select[aria-label="Какие чаты"]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(s, 'allowed'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   await untilFrame(`document.querySelectorAll('.tg-chat').length === 2`);
 
-  // «Что читал ИИ»: empty, then a read arrives live.
-  await click('Что читал ИИ');
-  await has('ИИ ещё ничего не читал');
+  // «Что делал ИИ»: empty, then a read arrives live.
+  await click('Что делал ИИ');
+  await has('ИИ ещё ничего не делал');
   await js(`window.__emitRead({ at: '2026-11-19T21:05:00Z', tool: 'messages', chats: ['UGC работа'], messages: 120, files: 0, bytes: 48000 })`);
   await js(`window.__emitRead({ at: '2026-11-19T21:06:00Z', tool: 'search', chats: ['UGC работа', 'Иван Петров'], messages: 7, files: 0, bytes: 3100, query: 'оплата' })`);
   await js(`window.__emitRead({ at: '2026-11-19T21:07:00Z', tool: 'messages', chats: [], messages: 0, files: 0, bytes: 0, error: 'Этот чат ИИ не разрешён (или его нет)' })`);

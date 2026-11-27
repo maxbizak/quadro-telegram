@@ -102,7 +102,7 @@ afterAll(async () => {
 
 describe('the built part of «Telegram»', () => {
   it('starts with nothing: no keys, no session, sealing available', async () => {
-    expect(await rpc.call('status')).toEqual({ canSeal: true, configured: false, keys: null, publisherKeys: false, apiId: null, signedIn: false, me: null, step: null, allowed: 0, exports: { chats: 0, exportedAt: null }, files: { read: true, folder: true } });
+    expect(await rpc.call('status')).toEqual({ canSeal: true, configured: false, keys: null, publisherKeys: false, apiId: null, signedIn: false, me: null, step: null, allowed: 0, allChats: false, closed: 0, writable: 0, exports: { chats: 0, exportedAt: null }, files: { read: true, folder: true } });
   });
 
   it('reads an export the person picks where it lies — Windows\' window «to read», the program\'s pieces; no WebSocket opened', async () => {
@@ -161,16 +161,16 @@ describe('the built part of «Telegram»', () => {
     await expect(rpc.call('$mcp', { callId: 'c3', method: 'sendCode', params: { phone: '+79990000000' } })).rejects.toThrow(/Нет такого инструмента/);
     await expect(rpc.call('$mcp', { callId: 'c4', method: 'logout', params: {} })).rejects.toThrow(/Нет такого инструмента/);
     await expect(rpc.call('messages', { chat: 'Мама' })).rejects.toThrow(/Нет такого действия/);
-    // The screen «Работы и оплата» in Hub searches as the person: the same allowed chats, no line in «Что читал ИИ».
+    // The screen «Работы и оплата» in Hub searches as the person: the same allowed chats, no line in «Что делал ИИ».
     await expect(rpc.call('search', { query: 'оплат' })).rejects.toThrow(/не разрешил/);
     const journal = (await rpc.call('journal', {})) as Array<{ tool: string; error?: string }>;
     expect(journal.map((j) => j.tool)).toEqual(['messages', 'chats']);
   });
 
-  it('has no way to send, delete or react: its methods are reading ones', async () => {
-    for (const m of ['sendMessage', 'send', 'deleteMessages', 'react', 'forward', 'markRead']) {
-      await expect(rpc.call(m, {})).rejects.toThrow(/Нет такого действия/);
-      await expect(rpc.call('$mcp', { callId: m, method: m, params: {} })).rejects.toThrow(/Нет такого инструмента/);
-    }
+  it('writes only through the AI’s telegram_send — no screen method sends; nothing deletes, forwards or reacts', async () => {
+    for (const m of ['sendMessage', 'send', 'saveDraft', 'deleteMessages', 'react', 'forward', 'markRead']) await expect(rpc.call(m, {})).rejects.toThrow(/Нет такого действия/);
+    for (const m of ['sendMessage', 'saveDraft', 'deleteMessages', 'react', 'forward', 'markRead', 'setAccess', 'setAllChats']) await expect(rpc.call('$mcp', { callId: m, method: m, params: {} })).rejects.toThrow(/Нет такого инструмента/);
+    // The AI's send: a chat it may not read is refused before Telegram is asked.
+    await expect(rpc.call('$mcp', { callId: 's1', method: 'send', params: { chat: 'Мама', text: 'привет' } })).rejects.toThrow(/не разрешён/);
   });
 });

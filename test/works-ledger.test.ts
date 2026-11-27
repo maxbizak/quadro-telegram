@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { allowedStatus, LEDGER, parseAmount, readNote, totalLine, totalsOf, trimLedger, unpaidText, type LedgerRow } from '../pc/ledger';
-import { AI_TOOLS, SCREEN_METHODS } from '../pc/part';
+import { AI_TOOLS, SCREEN_METHODS } from '../pc/methods';
 import { TelegramService } from '../pc/service';
 import { Store } from '../pc/store';
 import { fakeSealer, stubFactory } from './stub-tg';
 
 // «Учёт работ» (1.5.0): the AI writes its conclusions about works (telegram_works_note) and reads them (telegram_works); the person
 // marks rows on the screen (worksMark — a screen method the AI cannot call) and a person's mark always wins. Without evidence the AI
-// never says «paid» / «unpaid» (only «unknown»); «Что читал ИИ» gets how many rows — never sums or names; the ledger is sealed.
+// never says «paid» / «unpaid» (only «unknown»); «Что делал ИИ» gets how many rows — never sums or names; the ledger is sealed.
 
 const CHAT = readFileSync(join(__dirname, 'fixtures', 'result-chat.json'), 'utf8');
 const EXPORTED = '2026-11-20T09:30:00.000Z';
@@ -122,7 +122,7 @@ describe('the AI writes its conclusions, the person marks', () => {
     ]);
     expect(all.rows.find((r) => r.message === 430)!.who).toBe('Даня');
     expect(all.rows.find((r) => r.message === 412)!.link).toBe('https://t.me/c/1987654321/412');
-    // «Что читал ИИ»: the tool and how many rows — never the sums or the names.
+    // «Что делал ИИ»: the tool and how many rows — never the sums or the names.
     const [entry] = s.service.journal({});
     expect(entry).toMatchObject({ tool: 'works_note', rows: 3, chats: [] });
     expect(JSON.stringify(entry)).not.toMatch(/1 500|robux|Иван|Даня|шапки/);
@@ -186,7 +186,7 @@ describe('the AI writes its conclusions, the person marks', () => {
     expect((await s.service.aiWorks({ chat: 'ugc команда', status: 'all' })).text).toContain(': 3.');
     expect((open.data as { totals: unknown[] }).totals).toHaveLength(2);
     expect(s.service.journal({})[0]).toMatchObject({ tool: 'works', rows: 3 });
-    // The person's own look (the screen «Работы и оплата» in Hub) writes nothing to «Что читал ИИ».
+    // The person's own look (the screen «Работы и оплата» in Hub) writes nothing to «Что делал ИИ».
     const before = s.service.journal({}).length;
     await s.service.personWorks({ status: 'all' });
     expect(s.service.journal({})).toHaveLength(before);

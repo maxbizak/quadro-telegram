@@ -6,8 +6,11 @@ import type { ChatKind, PeerRef } from './types';
 
 // What the part keeps, all in its own data folder on the PC (pc.files.own) — nothing goes to Hub's server:
 //   secret.bin   api_id, api_hash and the Telegram session, sealed by Windows (DPAPI, bound to this app and this Windows user)
-//   access.json  the chats the person let the AI read (id, kind, title, how to address it)
-//   journal.json what the AI read: when, which tool, which chats, how many messages and bytes — never the content
+//   access.json  what the AI may read and write: the chats the person ticked (id, kind, title, how to address it); since 1.6.0 also
+//                «ИИ видит все чаты» (all) with the chats closed then (except), and the chats where the AI sends by itself (write).
+//                A file of 1.5 has only `chats`: the same as before — only the ticked chats, nothing written by itself
+//   journal.json what the AI did: when, which tool, which chats, how many messages and bytes — never the content
+//   sends.json   when the AI sent a message or left a draft, and in which chat (ids and times of the last day only): the limits
 //   files/       attachments the AI asked for that are not pictures or text (to read on this PC), the newest 100
 //   exports.bin  chats of Telegram Desktop's exports the person loaded (no sign-in needed), sealed by Windows like the session
 //   works.bin    «Учёт работ»: the works the AI noted (who, what, the sum, paid or not) and the person's marks, sealed the same way
@@ -37,6 +40,24 @@ export interface AllowedChat {
   source?: 'export';
 }
 
+/**
+ * «Доступ для ИИ» as kept in access.json. `all` off — the AI reads only `chats` (as in 1.5); on — every chat of the account and of
+ * the loaded exports but those in `except`. `write` — chats where telegram_send sends by itself (only while the AI may read them);
+ * in every other readable chat it leaves a draft.
+ */
+export interface Access {
+  chats: AllowedChat[];
+  all: boolean;
+  except: string[];
+  write: string[];
+}
+
+/** One message or draft of telegram_send: when (ms) and where (chat id) — for the limits, never the text. */
+export interface SendMark {
+  at: number;
+  chat: string;
+}
+
 export interface JournalEntry {
   at: string;
   tool: string;
@@ -48,10 +69,15 @@ export interface JournalEntry {
   query?: string;
   /** Rows of «Учёт работ» the AI wrote or read — how many only, never sums or names. */
   rows?: number;
+  /** telegram_send: a message sent, or a draft left for the person; `chars` — how long the text was (never the text). */
+  sent?: 'message' | 'draft';
+  chars?: number;
   error?: string;
 }
 
 const JOURNAL_MAX = 500;
+const DAY_MS = 86_400_000;
+const ids = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && x !== ''))] : []);
 const FILES_MAX = 100;
 
 export class Store {
@@ -114,6 +140,7 @@ export class Store {
     if (keys) {
       rmSync(this.path('access.json'), { force: true });
       rmSync(this.path('journal.json'), { force: true });
+      rmSync(this.path('sends.json'), { force: true });
       rmSync(this.path('exports.bin'), { force: true });
       rmSync(this.path('works.bin'), { force: true });
     }
@@ -155,13 +182,36 @@ export class Store {
     this.writeFile('exports.bin', await this.sealer.seal(JSON.stringify({ chats })));
   }
 
-  allowed(): AllowedChat[] {
-    const list = this.readJson<{ chats?: AllowedChat[] }>('access.json', {}).chats;
-    return Array.isArray(list) ? list : [];
+  /** «Доступ для ИИ»; a file of 1.5 (only `chats`) reads as before: the ticked chats, all off, nothing written by itself. */
+  access(): Access {
+    const f = this.readJson<Partial<Record<keyof Access, unknown>>>('access.json', {});
+    return { chats: Array.isArray(f.chats) ? (f.chats as AllowedChat[]) : [], all: f.all === true, except: ids(f.except), write: ids(f.write) };
   }
 
+  setAccess(a: Access): void {
+    this.writeFile('access.json', JSON.stringify({ chats: a.chats, all: a.all, except: ids(a.except), write: ids(a.write) }, null, 1));
+  }
+
+  /** The chats the person ticked (what the AI reads while «ИИ видит все чаты» is off). */
+  allowed(): AllowedChat[] {
+    return this.access().chats;
+  }
+
+  /** New ticked chats; the rest of «Доступ для ИИ» stays (a chat no longer ticked keeps no «ИИ может писать» while all is off). */
   setAllowed(chats: AllowedChat[]): void {
-    this.writeFile('access.json', JSON.stringify({ chats }, null, 1));
+    const a = this.access();
+    const ticked = new Set(chats.map((c) => c.id));
+    this.setAccess({ ...a, chats, write: a.all ? a.write : a.write.filter((id) => ticked.has(id)) });
+  }
+
+  /** The AI's messages and drafts of the last day (for the limits). */
+  sends(now: number): SendMark[] {
+    const list = this.readJson<SendMark[]>('sends.json', []);
+    return Array.isArray(list) ? list.filter((s) => s && typeof s.at === 'number' && typeof s.chat === 'string' && now - s.at < DAY_MS && s.at <= now + 60_000) : [];
+  }
+
+  addSend(mark: SendMark): void {
+    this.writeFile('sends.json', JSON.stringify([...this.sends(mark.at), mark]));
   }
 
   journal(): JournalEntry[] {

@@ -120,7 +120,7 @@ module.exports = async (probe) => {
   log('UI-RESOURCES', JSON.stringify((resources.result?.resources || []).filter((r) => r.uri === uri).map((r) => r.name)));
   session = null;
 
-  // 4) The person's screen: «Что читал ИИ» — the reads arrived by themselves. (Signed out: the journal is on the «Аккаунт»-less
+  // 4) The person's screen: «Что делал ИИ» — the reads arrived by themselves. (Signed out: the journal is on the «Аккаунт»-less
   //    login step, so it is read straight from the part.)
   const journal = await js(`window.quadroDesktop.parts.call('quadro.telegram', 'journal', {})`);
   log('JOURNAL', JSON.stringify(journal));

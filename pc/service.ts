@@ -1,5 +1,5 @@
 import { extname, win32 } from 'node:path';
-import type { AllowedChat, JournalEntry, Store } from './store';
+import type { Access, AllowedChat, JournalEntry, Store } from './store';
 import { EXPORT_MAX_CHARS, ExportError, ExportReader, exportDate, folderDate, mergeExports, parseExport, type ExportChat, type ExportFileReader } from './export';
 import type { Downloaded, LoginState, Me, PeerRef, TgApi, TgChat, TgFactory, TgMessage } from './types';
 import { messageLink, WORKS_JSON_MAX, worksData } from './works';
@@ -23,8 +23,11 @@ import {
 } from './ledger';
 import { docxText } from './zip-text';
 
-// «Telegram»'s part on the PC: the person signs in on its screen; the AI reads only the chats the person allowed, page by page,
-// and every read is written down for the person («что читал ИИ»). Read-only: no tool sends, deletes, marks as read or reacts.
+// «Telegram»'s part on the PC: the person signs in on its screen; the AI reads only the chats the person opened to it — the ticked
+// ones, or all but the closed ones («ИИ видит все чаты», 1.6.0) — page by page. It writes through one tool, telegram_send: by
+// itself in the chats where the person allowed «ИИ может писать», elsewhere only a draft the person sends; within limits per chat,
+// hour and day. Everything the AI does is written down for the person («Что делал ИИ»). No tool deletes, edits, forwards, reacts
+// or marks as read.
 
 export const LIMITS = {
   /** Messages per page: default and most. */
@@ -46,9 +49,17 @@ export const LIMITS = {
   textChars: 200_000,
   /** Other files kept on the PC for the AI. */
   saveBytes: 50 * 1024 * 1024,
-  /** Dialogs shown on the screen. */
+  /** Dialogs shown on the screen (and, with «ИИ видит все чаты», the chats the AI is told of). */
   dialogs: 500,
+  /** telegram_send: a message's text (Telegram's own limit), and how many messages and drafts on this PC per chat a minute, an hour, a day. */
+  sendChars: 4096,
+  sendPerChatMinute: 5,
+  sendPerHour: 20,
+  sendPerDay: 100,
 } as const;
+
+/** The same words for a chat the AI may not read and a chat there is not: it learns nothing of the closed ones. */
+const NOT_ALLOWED = 'Этот чат ИИ не разрешён (или его нет). Доступные чаты — telegram_chats; доступ задаёт владелец в приложении Telegram → «Доступ для ИИ»';
 
 const TEXT_EXT = new Set(['.txt', '.md', '.csv', '.tsv', '.json', '.log', '.xml', '.yml', '.yaml', '.ini', '.cfg', '.toml', '.lua', '.luau', '.ts', '.tsx', '.js', '.jsx', '.py', '.html', '.htm', '.css', '.sql', '.rtf', '.srt']);
 const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
@@ -71,6 +82,32 @@ export class UserError extends Error {
 }
 
 const obj = (x: unknown): Record<string, unknown> => (x && typeof x === 'object' ? (x as Record<string, unknown>) : {});
+
+/** How the AI's tools reach a chat of the signed-in account (its dialogs, a search's find). */
+function liveChat(c: TgChat, since = ''): AllowedChat {
+  return { id: c.id, kind: c.kind, title: c.title, ...(c.username ? { username: c.username } : {}), peer: c.peer, since };
+}
+
+/** How the AI's tools reach a chat of a loaded export (no Telegram at all). */
+function exportChat(c: ExportChat, since = ''): AllowedChat {
+  const peer: PeerRef = { type: c.kind === 'channel' ? 'channel' : c.kind === 'group' ? 'chat' : 'user', id: c.id };
+  return { id: c.id, kind: c.kind, title: c.title, peer, since, source: 'export' };
+}
+
+/** A chat the AI named: its id, @username or title. */
+function findChat(list: AllowedChat[], raw: string): AllowedChat | undefined {
+  const low = raw.toLowerCase().replace(/^@/, '');
+  return list.find((a) => a.id === raw) ?? list.find((a) => a.username?.toLowerCase() === low) ?? list.find((a) => a.title.toLowerCase() === raw.toLowerCase());
+}
+
+/** «через 40 с», «через 25 мин (в 14:30)», «через 3 ч 5 мин (2026-11-27 18:10)». */
+function untilText(ms: number, at: number, offsetMin?: number): string {
+  const shown = localTime(new Date(Math.ceil(at / 60_000) * 60_000).toISOString(), offsetMin);
+  if (ms < 60_000) return `через ${Math.max(1, Math.ceil(ms / 1000))} с`;
+  if (ms < 3_600_000) return `через ${Math.ceil(ms / 60_000)} мин (в ${shown.slice(11)})`;
+  const min = Math.ceil(ms / 60_000);
+  return `через ${Math.floor(min / 60)} ч${min % 60 ? ` ${min % 60} мин` : ''} (${shown})`;
+}
 const kb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} КБ` : `${(n / 1048576).toFixed(1)} МБ`);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -203,7 +240,7 @@ export interface ServiceDeps {
   now?: () => number;
   /** The PC's time zone offset in minutes (tests fix it). */
   offsetMin?: number;
-  /** A new line of «Что читал ИИ» (the open screen shows it at once). */
+  /** A new line of «Что делал ИИ» (the open screen shows it at once). */
   onRead?: (entry: JournalEntry) => void;
   /** The QR sign-in moved on: a new code, the password asked, done or stopped (the open screen follows it). */
   onLogin?: (state: LoginState) => void;
@@ -236,6 +273,10 @@ export class TelegramService {
   private fileRights: Promise<{ read: boolean; folder: boolean }> | null = null;
   /** «Учёт работ», read once from the sealed file. */
   private worksCache: LedgerRow[] | null = null;
+  /** Chats the account-wide search found (all chats on): the AI may name them by id, though they are past the newest 500 dialogs. */
+  private seen = new Map<string, AllowedChat>();
+  /** The last draft the AI left in a chat: only that one it may replace — never the person's own unsent text. */
+  private aiDrafts = new Map<string, string>();
 
   constructor(private readonly d: ServiceDeps) {}
 
@@ -300,6 +341,7 @@ export class TelegramService {
   async status() {
     const s = this.d.store.canSeal ? await this.keys() : null;
     const publisher = !!this.d.publisherKeys?.();
+    const access = this.d.store.access();
     let signedIn = false;
     if (s?.session) {
       try {
@@ -321,7 +363,11 @@ export class TelegramService {
       signedIn,
       me: signedIn ? this.me : null,
       step: signedIn ? 'done' : this.loginStep,
-      allowed: this.d.store.allowed().length,
+      allowed: access.chats.length,
+      /** «ИИ видит все чаты» (1.6.0): every chat but the closed ones; how many are closed, in how many the AI sends by itself. */
+      allChats: access.all,
+      closed: access.except.length,
+      writable: access.write.length,
       /** Loaded exports of Telegram Desktop: how many chats, the newest export's time. */
       exports: await this.exportsInfo(),
       /** The program reads a picked file (read) and a picked folder (folder) for the part; else the screen reads result.json. */
@@ -560,8 +606,8 @@ export class TelegramService {
 
   /** The loaded exports' chats for the screen, each with its mark. */
   async exportsList() {
-    const allowed = new Set(this.d.store.allowed().map((a) => a.id));
-    return (await this.loadedExports()).chats.map((c) => ({ ...this.exportSummary(c), allowed: allowed.has(c.id) }));
+    const reads = this.readsId();
+    return (await this.loadedExports()).chats.map((c) => ({ ...this.exportSummary(c), allowed: reads(c.id) }));
   }
 
   /** Removes one chat of the exports (`id`) or all of them; the AI loses them at once. */
@@ -759,65 +805,128 @@ export class TelegramService {
     return { ok: true };
   }
 
-  /** The person's chats for «Доступ для ИИ» (newest first), each with its mark. */
+  /** The signed-in account's dialogs, newest first (kept a minute; `refresh` — asked anew). */
+  private async dialogsList(refresh = false): Promise<TgChat[]> {
+    if (!refresh && this.dialogs && this.now() - this.dialogs.at <= 60_000) return this.dialogs.list;
+    const c = await this.signedIn();
+    this.dialogs = { at: this.now(), list: await c.chats(LIMITS.dialogs) };
+    return this.dialogs.list;
+  }
+
+  private async hasSession(): Promise<boolean> {
+    return this.d.store.canSeal ? !!(await this.d.store.secret())?.session : false;
+  }
+
   /**
-   * The person's chats for «Доступ для ИИ» (newest first), each with its mark: the signed-in account's, then the loaded exports'
-   * that the account does not have (`source: 'export'`, the export's time and how many messages). Without a session only the
-   * exports' — and Telegram is not asked at all.
+   * The person's chats for «Доступ для ИИ» (newest first), each with its marks — can the AI read it now (`allowed`) and does it
+   * send there by itself (`write`): the signed-in account's, then the loaded exports' that the account does not have
+   * (`source: 'export'`, the export's time and how many messages). Without a session only the exports' — and Telegram is not
+   * asked at all.
    */
   async chats(x: unknown) {
     const refresh = obj(x).refresh === true;
     const { chats: exported } = await this.loadedExports();
-    const session = this.d.store.canSeal ? (await this.d.store.secret())?.session : '';
     let live: TgChat[] = [];
-    if (session || !exported.length) {
+    if ((await this.hasSession()) || !exported.length) {
       try {
-        const c = await this.signedIn();
-        if (refresh || !this.dialogs || this.now() - this.dialogs.at > 60_000) this.dialogs = { at: this.now(), list: await c.chats(LIMITS.dialogs) };
-        live = this.dialogs.list;
+        live = await this.dialogsList(refresh);
       } catch (e) {
         if (!exported.length) throw e;
       }
     }
-    const allowed = new Set(this.d.store.allowed().map((a) => a.id));
+    const a = this.d.store.access();
+    const reads = this.readsId(a);
+    const write = new Set(a.write);
     const liveIds = new Set(live.map((c) => c.id));
     return [
-      ...live.map(({ peer: _peer, ...chat }) => ({ ...chat, allowed: allowed.has(chat.id) })),
+      ...live.map(({ peer: _peer, ...chat }) => ({ ...chat, allowed: reads(chat.id), write: reads(chat.id) && write.has(chat.id) })),
       ...exported
         .filter((c) => !liveIds.has(c.id))
-        .map((c) => ({ id: c.id, kind: c.kind, title: c.title, lastAt: c.messages.at(-1)?.date, source: 'export' as const, exportedAt: c.exportedAt, messages: c.messages.length, withFiles: !!c.folder, allowed: allowed.has(c.id) })),
+        .map((c) => ({ id: c.id, kind: c.kind, title: c.title, lastAt: c.messages.at(-1)?.date, source: 'export' as const, exportedAt: c.exportedAt, messages: c.messages.length, withFiles: !!c.folder, allowed: reads(c.id), write: false })),
     ];
   }
 
-  /** Marks a chat readable by the AI or not. Only a chat of the person's own list (the part knows how to reach it). */
-  async setAccess(x: unknown) {
-    const id = String(obj(x).id ?? '');
-    const allow = obj(x).allowed === true;
-    let list = this.d.store.allowed().filter((a) => a.id !== id);
-    if (allow) {
-      const since = new Date(this.now()).toISOString();
-      const findLive = () => this.dialogs?.list.find((ch) => ch.id === id);
-      const exported = (await this.loadedExports()).reader.chat(id);
-      const session = this.d.store.canSeal ? (await this.d.store.secret())?.session : '';
-      let chat = findLive();
-      if (!chat && (session || !exported)) {
-        await this.chats({ refresh: true }).catch((e) => {
-          if (!exported) throw e;
-        });
-        chat = findLive();
-      }
-      if (chat) list = [...list, { id: chat.id, kind: chat.kind, title: chat.title, ...(chat.username ? { username: chat.username } : {}), peer: chat.peer, since }];
-      else if (exported) {
-        const peer: PeerRef = { type: exported.kind === 'channel' ? 'channel' : exported.kind === 'group' ? 'chat' : 'user', id: exported.id };
-        list = [...list, { id: exported.id, kind: exported.kind, title: exported.title, peer, since, source: 'export' }];
-      } else throw new UserError('Такого чата нет в вашем Telegram');
+  /** A chat of the person's own list by id: the account's (asked anew if not seen), else an export's; null — none (or `strict`: refused). */
+  private async ownChat(id: string, strict: boolean): Promise<AllowedChat | null> {
+    const since = new Date(this.now()).toISOString();
+    const findLive = () => this.dialogs?.list.find((ch) => ch.id === id);
+    const exported = (await this.loadedExports()).reader.chat(id);
+    let chat = findLive();
+    if (!chat && ((await this.hasSession()) || !exported)) {
+      await this.dialogsList(true).catch((e) => {
+        if (!exported && strict) throw e;
+      });
+      chat = findLive();
     }
-    this.d.store.setAllowed(list);
-    return { allowed: list.map(({ peer: _peer, ...a }) => a) };
+    if (chat) return liveChat(chat, since);
+    if (exported) return exportChat(exported, since);
+    if (strict) throw new UserError('Такого чата нет в вашем Telegram');
+    return null;
   }
 
-  access() {
-    return this.d.store.allowed().map(({ peer: _peer, ...a }) => a);
+  /**
+   * The person's switches of one chat: `allowed` — the AI may read it; `write` — «ИИ может писать», it sends there by itself.
+   * One mark per chat in both modes: opening ticks it (and takes it off the closed ones), closing unticks it, puts it among the
+   * closed (so «ИИ видит все чаты» keeps it closed too) and takes «ИИ может писать» away. Writing — only where the AI reads, only
+   * in a chat of the signed-in account (not of an export), and it ticks the chat.
+   */
+  async setAccess(x: unknown) {
+    const p = obj(x);
+    const id = String(p.id ?? '');
+    if (!id) throw new UserError('Нет такого чата');
+    const hasRead = typeof p.allowed === 'boolean';
+    const hasWrite = typeof p.write === 'boolean';
+    if (hasRead || !hasWrite) await this.setRead(id, p.allowed === true);
+    if (hasWrite) await this.setWrite(id, p.write === true);
+    return this.accessSummary();
+  }
+
+  private async setRead(id: string, allow: boolean): Promise<void> {
+    const a = this.d.store.access();
+    let chats = a.chats.filter((c) => c.id !== id);
+    if (allow) {
+      // All chats on: opening a closed chat needs no lookup (it is readable anyway); it is ticked when it can be found.
+      const chat = await this.ownChat(id, !a.all).catch((e) => {
+        if (!a.all) throw e;
+        return null;
+      });
+      if (chat) chats = [...chats, chat];
+    }
+    const except = a.except.filter((e) => e !== id);
+    this.d.store.setAccess({ chats, all: a.all, except: allow ? except : [...except, id], write: allow ? a.write : a.write.filter((w) => w !== id) });
+  }
+
+  private async setWrite(id: string, write: boolean): Promise<void> {
+    const a = this.d.store.access();
+    if (!write) return this.d.store.setAccess({ ...a, write: a.write.filter((w) => w !== id) });
+    if (!this.readsId(a)(id)) throw new UserError('Сначала откройте ИИ этот чат: писать он может только туда, где читает', 'NOT_ALLOWED');
+    const ticked = a.chats.find((c) => c.id === id && c.source !== 'export');
+    const chat = ticked ?? (await this.ownChat(id, true))!;
+    if (chat.source === 'export') throw new UserError('Этот чат есть только в выгрузке из Telegram Desktop: писать в него ИИ не может', 'NOT_WRITABLE');
+    const chats = ticked ? a.chats : [...a.chats.filter((c) => c.id !== id), chat];
+    this.d.store.setAccess({ ...a, chats, write: [...a.write.filter((w) => w !== id), id] });
+  }
+
+  /**
+   * «ИИ видит все чаты»: on — every chat of the account and of the exports, new ones too, but the closed ones; off — only the
+   * ticked ones (as before 1.6.0). «ИИ может писать» stays only on the chats the AI still reads.
+   */
+  async setAllChats(x: unknown) {
+    const on = obj(x).on === true;
+    const a = this.d.store.access();
+    const ticked = new Set(a.chats.map((c) => c.id));
+    const closed = new Set(a.except);
+    this.d.store.setAccess({ ...a, all: on, write: a.write.filter((id) => (on ? !closed.has(id) : ticked.has(id))) });
+    return this.accessSummary();
+  }
+
+  private accessSummary(a: Access = this.d.store.access()) {
+    return { all: a.all, allowed: a.chats.map(({ peer: _peer, ...c }) => c), closed: a.except, write: a.write };
+  }
+
+  /** The chats the AI may read now, without how to reach them (the screen «Работы и оплата» in Hub lists them). */
+  async access() {
+    return (await this.readable()).list.map(({ peer: _peer, ...a }) => a);
   }
 
   journal(x: unknown) {
@@ -830,17 +939,62 @@ export class TelegramService {
     return { ok: true };
   }
 
-  // ——— The AI (MCP tools; only the allowed chats) ———
+  // ——— The AI (MCP tools; only the chats the person opened to it) ———
 
-  /** A chat the AI named — id, @username or title — among the allowed ones only; otherwise it learns nothing of the rest. */
-  private allowedChat(ref: unknown): AllowedChat {
+  /** Can the AI read this chat id now (Telegram not asked): ticked, or — «ИИ видит все чаты» — not closed. */
+  private readsId(a: Access = this.d.store.access()): (id: string) => boolean {
+    if (a.all) {
+      const closed = new Set(a.except);
+      return (id) => !closed.has(id);
+    }
+    const ticked = new Set(a.chats.map((c) => c.id));
+    return (id) => ticked.has(id);
+  }
+
+  /**
+   * The chats the AI may read now. Ticked ones only (Telegram not asked) — or, with «ИИ видит все чаты», the account's newest
+   * dialogs, the ticked ones and the exports' chats, but the closed ones. `trouble` — the account's chats could not be had now
+   * (offline…): then the rest only.
+   */
+  private async readable(a: Access = this.d.store.access()): Promise<{ list: AllowedChat[]; trouble: string | null }> {
+    if (!a.all) return { list: a.chats, trouble: null };
+    const out = new Map<string, AllowedChat>();
+    let trouble: string | null = null;
+    if (await this.hasSession()) {
+      try {
+        for (const c of await this.dialogsList()) out.set(c.id, liveChat(c));
+      } catch (e) {
+        trouble = errText(e);
+      }
+    }
+    for (const c of a.chats) if (!out.has(c.id)) out.set(c.id, c);
+    for (const c of (await this.loadedExports()).chats) if (!out.has(c.id)) out.set(c.id, exportChat(c));
+    const closed = new Set(a.except);
+    return { list: [...out.values()].filter((c) => !closed.has(c.id)), trouble };
+  }
+
+  /** A chat the AI named — id, @username or title — among the readable ones only; otherwise it learns nothing of the rest. */
+  private async readableChat(ref: unknown): Promise<AllowedChat> {
     const raw = String(ref ?? '').trim();
     if (!raw) throw new UserError('Укажите чат: id, @имя или название из telegram_chats');
-    const list = this.d.store.allowed();
-    const low = raw.toLowerCase().replace(/^@/, '');
-    const found = list.find((a) => a.id === raw) ?? list.find((a) => a.username?.toLowerCase() === low) ?? list.filter((a) => a.title.toLowerCase() === raw.toLowerCase()).at(0);
-    if (!found) throw new UserError('Этот чат ИИ не разрешён (или его нет). Разрешённые — telegram_chats; разрешает владелец в приложении Telegram → «Доступ для ИИ»', 'NOT_ALLOWED');
-    return found;
+    const a = this.d.store.access();
+    if (!a.all) {
+      const found = findChat(a.chats, raw);
+      if (!found) throw new UserError(NOT_ALLOWED, 'NOT_ALLOWED');
+      return found;
+    }
+    const { list, trouble } = await this.readable(a);
+    const found = findChat(list, raw) ?? (a.except.includes(raw) ? undefined : this.seen.get(raw));
+    if (found) return found;
+    if (trouble) throw new UserError(`Чаты аккаунта Telegram сейчас не получить: ${trouble}`, 'OFFLINE');
+    throw new UserError(NOT_ALLOWED, 'NOT_ALLOWED');
+  }
+
+  /** A chat the account-wide search found: the AI may name it by id later (it may be past the newest dialogs). */
+  private remember(chat: AllowedChat): void {
+    this.seen.delete(chat.id);
+    this.seen.set(chat.id, chat);
+    if (this.seen.size > 2000) this.seen.delete(this.seen.keys().next().value!);
   }
 
   private log(e: Omit<JournalEntry, 'at'>): void {
@@ -863,25 +1017,32 @@ export class TelegramService {
 
   async aiChats(): Promise<McpAnswer> {
     return this.aiCall('chats', async () => {
-      const list = this.d.store.allowed();
+      const a = this.d.store.access();
+      const { list, trouble } = await this.readable(a);
+      const write = new Set(a.write);
+      const writes = (c: AllowedChat) => write.has(c.id) && c.source !== 'export';
       const kinds = { user: 'личный', bot: 'бот', group: 'группа', channel: 'канал' } as const;
-      const notes = await Promise.all(list.map((a) => this.exportNote(a)));
+      const notes = await Promise.all(list.map((c) => this.exportNote(c)));
+      const head = a.all ? `Владелец открыл ИИ все свои чаты Telegram${a.except.length ? ', кроме закрытых им' : ''} (${list.length}):` : `Чаты Telegram, которые владелец разрешил читать (${list.length}):`;
+      const how = 'Отправка — telegram_send: в чатах с пометкой «ИИ пишет сам» сообщение уходит сразу, в остальных остаётся черновиком, отправляет владелец. Отправляйте только то, что человек попросил в этом разговоре.';
+      const off = trouble ? `Чаты аккаунта сейчас не получить (${trouble}): видны только отмеченные и выгрузки.` : '';
       const text = list.length
-        ? [
-            `Чаты Telegram, которые владелец разрешил читать (${list.length}):`,
-            ...list.map((a, i) => `- ${a.title} — ${kinds[a.kind]}, chat=${a.id}${a.username ? `, @${a.username}` : ''}${notes[i] ? ` (${notes[i]}: новее сообщений в нём нет)` : ''}`),
-          ].join('\n')
-        : 'Владелец ещё не разрешил ИИ ни одного чата. Он отмечает чаты в приложении Telegram в Quadro Hub → «Доступ для ИИ».';
+        ? [head, ...list.map((c, i) => `- ${c.title} — ${kinds[c.kind]}, chat=${c.id}${c.username ? `, @${c.username}` : ''}${writes(c) ? ', ИИ пишет сам' : ''}${notes[i] ? ` (${notes[i]}: новее сообщений в нём нет)` : ''}`), '', how, ...(off ? [off] : [])].join('\n')
+        : a.all
+          ? trouble
+            ? `Чаты аккаунта Telegram сейчас не получить: ${trouble}`
+            : 'ИИ видит все чаты, но их пока нет: владелец входит в Telegram или загружает выгрузку на экране приложения Telegram в Quadro Hub.'
+          : 'Владелец ещё не разрешил ИИ ни одного чата. Он отмечает чаты в приложении Telegram в Quadro Hub → «Доступ для ИИ» или включает там «ИИ видит все чаты».';
       const exported = (await this.loadedExports()).reader;
-      const chats = list.map((a) => ({ id: a.id, title: a.title, kind: a.kind, username: a.username ?? null, ...(a.source === 'export' ? { exportedAt: exported.chat(a.id)?.exportedAt ?? null } : {}) }));
-      return { answer: { text, data: { chats } }, entry: { chats: [], messages: 0, files: 0 } };
+      const chats = list.map((c) => ({ id: c.id, title: c.title, kind: c.kind, username: c.username ?? null, write: writes(c), ...(c.source === 'export' ? { exportedAt: exported.chat(c.id)?.exportedAt ?? null } : {}) }));
+      return { answer: { text, data: { all: a.all, chats } }, entry: { chats: [], messages: 0, files: 0 } };
     });
   }
 
   async aiMessages(x: unknown, signal?: AbortSignal): Promise<McpAnswer> {
     return this.aiCall('messages', async () => {
       const p = obj(x);
-      const chat = this.allowedChat(p.chat);
+      const chat = await this.readableChat(p.chat);
       const c = await this.readerFor(chat);
       // An export ends when it was made: without «to» its last 30 days are read, not the 30 days before now.
       const exportedLast = chat.source === 'export' ? (await this.loadedExports()).reader.chat(chat.id)?.messages.at(-1)?.date : undefined;
@@ -924,7 +1085,7 @@ export class TelegramService {
 
   /**
    * The same search asked by the person on the screen «Работы и оплата» in Hub (quadro.tools.call → the part's method «search»):
-   * the same chats and answer, but it is not the AI — no line in «Что читал ИИ», no notice.
+   * the same chats and answer, but it is not the AI — no line in «Что делал ИИ», no notice.
    */
   async personSearch(x: unknown): Promise<McpAnswer> {
     const { answer } = await this.searchAnswer(x);
@@ -936,47 +1097,71 @@ export class TelegramService {
     const query = String(p.query ?? '').trim();
     if (!query) throw new UserError('query — что искать');
     if (query.length > 200) throw new UserError('query — до 200 знаков');
-    const chats = p.chat != null && p.chat !== '' ? [this.allowedChat(p.chat)] : this.d.store.allowed();
-    if (!chats.length) throw new UserError('Владелец ещё не разрешил ИИ ни одного чата', 'NOT_ALLOWED');
+    const a = this.d.store.access();
+    const one = p.chat != null && p.chat !== '';
     const fromMs = parseTime(p.from, 'from', false, this.d.offsetMin) ?? undefined;
     const toMs = parseTime(p.to, 'to', true, this.d.offsetMin) ?? undefined;
     const limit = Math.min(LIMITS.searchMax, Math.max(1, Number(p.limit ?? 50) || 50));
-    const blocks: string[] = [];
-    const rows: Array<{ chat: AllowedChat & { exportedAt?: string }; m: TgMessage }> = [];
-    let found = 0;
-    let used = 0;
+    // «ИИ видит все чаты» and no chat named: Telegram's own search over the whole account, and the exports' chats.
+    if (a.all && !one) return this.searchEverywhere(query, { limit, ...(fromMs ? { fromMs } : {}), ...(toMs ? { toMs } : {}) }, a, signal);
+    const chats = one ? [await this.readableChat(p.chat)] : a.chats;
+    if (!chats.length) throw new UserError('Владелец ещё не разрешил ИИ ни одного чата', 'NOT_ALLOWED');
+    const hits = new Hits(this.d.offsetMin, limit);
     for (const chat of chats) {
       if (signal?.aborted) throw new UserError('ИИ отменил вызов', 'ABORTED');
-      if (found >= limit || used > LIMITS.answerChars) break;
+      if (hits.full) break;
       // Each chat from where it is: the signed-in account, or the export it came from (then no Telegram at all).
       const c = await this.readerFor(chat);
       const exportedAt = chat.source === 'export' ? (await this.loadedExports()).reader.chat(chat.id)?.exportedAt : undefined;
-      const list = await c.search(chat.peer, query, { limit: Math.min(LIMITS.searchPerChat, limit - found), ...(fromMs ? { fromMs } : {}), ...(toMs ? { toMs } : {}) });
-      if (!list.length) continue;
-      const lines = [];
-      for (const m of list) {
-        const line = formatMessage(m, this.d.offsetMin);
-        if (used + line.length > LIMITS.answerChars) break;
-        lines.push(line);
-        rows.push({ chat: exportedAt ? { ...chat, exportedAt } : chat, m });
-        used += line.length + 1;
-        found++;
-      }
-      const note = exportedAt ? `, по выгрузке от ${exportDate(exportedAt)}` : '';
-      blocks.push(`Чат «${chat.title}» (chat=${chat.id}${note}) — ${lines.length}:\n${lines.join('\n')}`);
+      const list = await c.search(chat.peer, query, { limit: Math.min(LIMITS.searchPerChat, hits.left), ...(fromMs ? { fromMs } : {}), ...(toMs ? { toMs } : {}) });
+      hits.add(exportedAt ? { ...chat, exportedAt } : chat, list);
     }
-    const text = found ? [`Поиск «${query}»: ${found} сообщ. (новые первыми)`, '', ...blocks].join('\n\n') : `Поиск «${query}»: ничего не найдено в разрешённых чатах.`;
+    const text = hits.found ? [`Поиск «${query}»: ${hits.found} сообщ. (новые первыми)`, '', ...hits.blocks()].join('\n\n') : `Поиск «${query}»: ничего не найдено в разрешённых чатах.`;
     return {
       // data — the screen «Работы и оплата» (structuredContent): each message with its sum, «оплачено?» and address in Telegram.
-      answer: { text, data: worksData(query, rows), notice: `ИИ искал «${query.slice(0, 40)}» в ${chats.length === 1 ? `чате «${chats[0]!.title}»` : `${chats.length} чатах`}` },
-      entry: { chats: chats.map((ch) => ch.title), messages: found, files: 0, query },
+      answer: { text, data: worksData(query, hits.rows), notice: `ИИ искал «${query.slice(0, 40)}» в ${chats.length === 1 ? `чате «${chats[0]!.title}»` : `${chats.length} чатах`}` },
+      entry: { chats: chats.map((ch) => ch.title), messages: hits.found, files: 0, query },
+    };
+  }
+
+  /**
+   * «ИИ видит все чаты»: the account's own search over every chat (one call to Telegram, not one per chat), then the loaded
+   * exports' chats the account does not have; the closed chats are dropped. Grouped by chat, newest first.
+   */
+  private async searchEverywhere(query: string, o: { limit: number; fromMs?: number; toMs?: number }, a: Access, signal?: AbortSignal): Promise<{ answer: McpAnswer; entry: Omit<JournalEntry, 'at' | 'tool' | 'bytes'> }> {
+    const closed = new Set(a.except);
+    const hits = new Hits(this.d.offsetMin, o.limit);
+    const live = await this.hasSession();
+    if (live) {
+      const c = await this.signedIn();
+      for (const f of await c.searchAll(query, o)) {
+        if (closed.has(f.chat.id)) continue;
+        const chat = liveChat(f.chat);
+        this.remember(chat);
+        hits.add(chat, [f.message]);
+      }
+    }
+    const exportsToSearch = (await this.readable(a)).list.filter((c) => c.source === 'export');
+    if (!live && !exportsToSearch.length) throw new UserError('Искать пока негде: владелец входит в Telegram или загружает выгрузку на экране приложения Telegram', 'NOT_SIGNED_IN');
+    const { reader } = await this.loadedExports();
+    for (const chat of exportsToSearch) {
+      if (signal?.aborted) throw new UserError('ИИ отменил вызов', 'ABORTED');
+      if (hits.full) break;
+      const exportedAt = reader.chat(chat.id)?.exportedAt;
+      hits.add(exportedAt ? { ...chat, exportedAt } : chat, await reader.search(chat.peer, query, { ...o, limit: Math.min(LIMITS.searchPerChat, hits.left) }));
+    }
+    const titles = [...new Set(hits.rows.map((r) => r.chat.title))];
+    const text = hits.found ? [`Поиск «${query}» во всех чатах: ${hits.found} сообщ. (новые первыми)`, '', ...hits.blocks()].join('\n\n') : `Поиск «${query}»: ничего не найдено во всех доступных чатах.`;
+    return {
+      answer: { text, data: worksData(query, hits.rows), notice: `ИИ искал «${query.slice(0, 40)}» во всех чатах` },
+      entry: { chats: titles.slice(0, 50), messages: hits.found, files: 0, query },
     };
   }
 
   async aiFile(x: unknown, signal?: AbortSignal): Promise<McpAnswer> {
     return this.aiCall('file', async () => {
       const p = obj(x);
-      const chat = this.allowedChat(p.chat);
+      const chat = await this.readableChat(p.chat);
       const id = Number(p.message);
       if (!Number.isInteger(id) || id <= 0) throw new UserError('message — номер сообщения (#… из telegram_messages)');
       const c = await this.readerFor(chat);
@@ -1045,6 +1230,90 @@ export class TelegramService {
     return done({ text: `${about}. Содержимое как текст не прочитать — файл сохранён на ПК владельца: ${path}`, data: { path, mime: f.mime, size: f.bytes.length } });
   }
 
+  // ——— telegram_send (1.6.0): by itself where «ИИ может писать», a draft elsewhere; never in a chat the AI may not read ———
+
+  /**
+   * A text message as the person, to a chat the AI may read. «ИИ может писать» on — sent at once (its id and time back); off — a
+   * draft in the chat's input field the person sends themselves (never over the person's own unsent text). Within the limits of
+   * this PC — a chat a minute, an hour, a day; messages and drafts together.
+   */
+  async aiSend(x: unknown, signal?: AbortSignal): Promise<McpAnswer> {
+    return this.aiCall<McpAnswer>('send', async () => {
+      const p = obj(x);
+      const text = typeof p.text === 'string' ? p.text : '';
+      if (!text.trim()) throw new UserError(`text — что отправить, от 1 до ${LIMITS.sendChars} знаков`);
+      if (text.length > LIMITS.sendChars) throw new UserError(`text — до ${LIMITS.sendChars} знаков (сейчас ${text.length}): разбейте на несколько сообщений`);
+      const replyTo = p.replyTo == null || p.replyTo === '' ? undefined : Number(p.replyTo);
+      if (replyTo !== undefined && (!Number.isInteger(replyTo) || replyTo <= 0)) throw new UserError('replyTo — номер сообщения (#… из telegram_messages)');
+      const chat = await this.readableChat(p.chat);
+      if (chat.source === 'export') throw new UserError(`Чат «${chat.title}» есть только в выгрузке из Telegram Desktop — отправить в него нельзя: владелец входит в Telegram на экране приложения`, 'NOT_WRITABLE');
+      this.sendLimits(chat.id);
+      const c = await this.signedIn();
+      if (replyTo && !(await c.message(chat.peer, replyTo))) throw new UserError(`Нет сообщения #${replyTo} в чате «${chat.title}»`);
+      if (signal?.aborted) throw new UserError('ИИ отменил вызов', 'ABORTED');
+      const reply = replyTo ? { replyTo } : {};
+      const entry = { chats: [chat.title], messages: 0, files: 0, chars: text.length };
+      if (this.d.store.access().write.includes(chat.id)) {
+        let sent: { id: number; date: string };
+        try {
+          sent = await c.send(chat.peer, text, reply);
+        } catch (e) {
+          const code = (e as { code?: unknown } | null)?.code;
+          if (code !== 'TIMEOUT' && code !== 'OFFLINE') throw e;
+          // It may have gone: counted, and the AI is told to look before sending again (a second copy is worse than none).
+          this.markSend(chat.id);
+          throw new UserError(`Связь с Telegram оборвалась во время отправки — сообщение могло уйти. Проверьте чат «${chat.title}» (telegram_messages), прежде чем отправлять снова`, 'MAYBE_SENT');
+        }
+        this.markSend(chat.id);
+        this.aiDrafts.delete(chat.id);
+        const at = `${localTime(sent.date, this.d.offsetMin)} (${zoneName(this.d.offsetMin)})`;
+        return {
+          answer: { text: `Отправлено в чат «${chat.title}» (chat=${chat.id}): сообщение #${sent.id}${replyTo ? `, ответ на #${replyTo}` : ''}, ${at}.`, data: { chat: chat.id, sent: true, message: sent.id, date: sent.date }, notice: `ИИ отправил сообщение в «${chat.title}»` },
+          entry: { ...entry, sent: 'message' as const },
+        };
+      }
+      // Not «ИИ может писать»: a draft — but the person's own unsent text in that chat is never replaced (only the AI's last draft).
+      const current = (await c.draft(chat.peer)).trim();
+      if (current && current !== (this.aiDrafts.get(chat.id) ?? '').trim()) {
+        throw new UserError(`В чате «${chat.title}» уже есть неотправленный черновик владельца — не перезаписываю его. Покажите текст человеку здесь, в разговоре`, 'DRAFT_BUSY');
+      }
+      await c.saveDraft(chat.peer, text, reply);
+      this.aiDrafts.set(chat.id, text);
+      this.markSend(chat.id);
+      return {
+        answer: {
+          text: `Черновик в чате «${chat.title}» — отправьте сами. Сам ИИ отправляет только в чаты, где владелец включил «ИИ может писать»; скажите человеку, что текст ждёт его в поле ввода этого чата.`,
+          data: { chat: chat.id, sent: false, draft: true },
+          notice: `ИИ оставил черновик в «${chat.title}»`,
+        },
+        entry: { ...entry, sent: 'draft' as const },
+      };
+    });
+  }
+
+  /** The limits of telegram_send on this PC; over one — refused with when it frees up (the latest of the limits passed). */
+  private sendLimits(chatId: string): void {
+    const now = this.now();
+    const marks = this.d.store.sends(now);
+    const rules = [
+      { max: LIMITS.sendPerChatMinute, ms: 60_000, list: marks.filter((m) => m.chat === chatId), what: `не больше ${LIMITS.sendPerChatMinute} в один чат за минуту` },
+      { max: LIMITS.sendPerHour, ms: 3_600_000, list: marks, what: `не больше ${LIMITS.sendPerHour} за час` },
+      { max: LIMITS.sendPerDay, ms: 86_400_000, list: marks, what: `не больше ${LIMITS.sendPerDay} за сутки` },
+    ];
+    let worst: { free: number; what: string } | null = null;
+    for (const r of rules) {
+      const times = r.list.map((m) => m.at).filter((t) => now - t < r.ms).sort((a, b) => a - b);
+      if (times.length < r.max) continue;
+      const free = times[times.length - r.max]! + r.ms;
+      if (!worst || free > worst.free) worst = { free, what: r.what };
+    }
+    if (worst) throw new UserError(`Предел отправки на этом ПК: ${worst.what} (сообщения и черновики вместе). Следующее можно ${untilText(worst.free - now, worst.free, this.d.offsetMin)}.`, 'RATE_LIMIT');
+  }
+
+  private markSend(chatId: string): void {
+    this.d.store.addSend({ at: this.now(), chat: chatId });
+  }
+
   // ——— «Учёт работ» (1.5.0): the AI writes its conclusions (telegram_works_note), the person marks rows on the screen ———
 
   private async ledger(): Promise<LedgerRow[]> {
@@ -1058,10 +1327,10 @@ export class TelegramService {
     this.worksCache = kept;
   }
 
-  /** The rows the AI may see: of the chats allowed now (a chat closed again hides its rows from the AI; the person still sees them). */
+  /** The rows the AI may see: of the chats it reads now (a chat closed again hides its rows from the AI; the person still sees them). */
   private async aiRows(): Promise<LedgerRow[]> {
-    const allowed = new Set(this.d.store.allowed().map((a) => a.id));
-    return (await this.ledger()).filter((r) => allowed.has(r.chatId));
+    const reads = this.readsId();
+    return (await this.ledger()).filter((r) => reads(r.chatId));
   }
 
   /**
@@ -1093,7 +1362,7 @@ export class TelegramService {
         }
         let chat: AllowedChat;
         try {
-          chat = this.allowedChat(n.chat);
+          chat = await this.readableChat(n.chat);
         } catch (e) {
           refused.push(`#${n.message}: ${errText(e)}`);
           continue;
@@ -1249,6 +1518,49 @@ export class TelegramService {
   /** «Скопировать неоплаченное»: the unpaid works and their totals as text the person sends. */
   async worksText() {
     return { text: unpaidText(await this.ledger(), (iso) => exportDate(iso)) };
+  }
+}
+
+type FoundChat = AllowedChat & { exportedAt?: string };
+
+/** Found messages for one answer: up to `limit` and the answer's size, grouped by chat (a block of lines each). */
+class Hits {
+  readonly rows: Array<{ chat: FoundChat; m: TgMessage }> = [];
+  private readonly groups = new Map<string, { chat: FoundChat; lines: string[] }>();
+  private used = 0;
+
+  constructor(
+    private readonly offsetMin: number | undefined,
+    private readonly limit: number,
+  ) {}
+
+  get found(): number {
+    return this.rows.length;
+  }
+
+  get left(): number {
+    return Math.max(0, this.limit - this.rows.length);
+  }
+
+  get full(): boolean {
+    return this.left === 0 || this.used > LIMITS.answerChars;
+  }
+
+  add(chat: FoundChat, list: TgMessage[]): void {
+    for (const m of list) {
+      if (this.left === 0) return;
+      const line = formatMessage(m, this.offsetMin);
+      if (this.used + line.length > LIMITS.answerChars) return;
+      let g = this.groups.get(chat.id);
+      if (!g) this.groups.set(chat.id, (g = { chat, lines: [] }));
+      g.lines.push(line);
+      this.rows.push({ chat, m });
+      this.used += line.length + 1;
+    }
+  }
+
+  blocks(): string[] {
+    return [...this.groups.values()].map(({ chat, lines }) => `Чат «${chat.title}» (chat=${chat.id}${chat.exportedAt ? `, по выгрузке от ${exportDate(chat.exportedAt)}` : ''}) — ${lines.length}:\n${lines.join('\n')}`);
   }
 }
 

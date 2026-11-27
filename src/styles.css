@@ -497,3 +497,29 @@
 .tg-offline p {
   margin: 4px 0 0;
 }
+
+/* «Доступ для ИИ» (1.6.0): per chat «ИИ читает» and, under it, «ИИ может писать» — the labels stay on a phone (two switches). */
+.tg-switches {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+  .tg-access {
+    flex-wrap: wrap;
+  }
+
+  .tg-access .tg-switches {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: 100%;
+    padding-left: 30px;
+  }
+
+  .tg-switches .tg-switch-label {
+    display: inline;
+  }
+}

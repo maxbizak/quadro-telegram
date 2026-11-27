@@ -4,7 +4,7 @@
 // methods, which the AI cannot call): a person's mark always wins, and the AI's later notes never change it.
 //
 // Rules (coordinator, 21.11): a row of the AI without evidence (other messages of the chat that show it) is never «paid» or «unpaid»
-// — only «unknown», so the AI does not invent debts; «Что читал ИИ» gets only how many rows, never sums or names.
+// — only «unknown», so the AI does not invent debts; «Что делал ИИ» gets only how many rows, never sums or names.
 
 export type WorkStatus = 'unpaid' | 'paid' | 'not_work' | 'unknown';
 export const WORK_STATUSES: readonly WorkStatus[] = ['unpaid', 'paid', 'not_work', 'unknown'];

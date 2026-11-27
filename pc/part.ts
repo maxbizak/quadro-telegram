@@ -7,13 +7,11 @@ import { Store } from './store';
 import type { TgFactory } from './types';
 
 // «Telegram»'s part on the PC (a package of the catalog like any author's): the person's MTProto client. Its screen signs in and
-// chooses chats (host.rpc.handle — only its screen calls these); the AI reads through Hub's MCP (host.mcp.handle — only the AI
-// calls these, and they never sign in, never see the phone, code or password, and read only the allowed chats).
+// chooses chats (host.rpc.handle — only its screen calls these); the AI works through Hub's MCP (host.mcp.handle — only the AI
+// calls these, and they never sign in, never see the phone, code or password, read only the chats the person opened to it and
+// write only through telegram_send: by itself where the person allowed «ИИ может писать», else a draft the person sends).
 
-export const SCREEN_METHODS = ['status', 'setKeys', 'useQuadroKeys', 'sendCode', 'signIn', 'password', 'qrStart', 'qrCancel', 'logout', 'chats', 'setAccess', 'access', 'journal', 'clearJournal', 'search', 'importPick', 'importState', 'importStart', 'importChunk', 'importEnd', 'exportsList', 'removeExport', 'works', 'worksList', 'worksMark', 'worksText'] as const;
-/** The AI's tools: manifest `mcp.tools[].handler` = `pc:<name>`. */
-export const AI_TOOLS = ['chats', 'messages', 'search', 'file', 'worksNote', 'works'] as const;
-
+export { AI_TOOLS, SCREEN_METHODS } from './methods';
 export { publisherKeysOf };
 
 type Host = Pick<PartHostApi, 'app' | 'rpc' | 'lifecycle' | 'events'> & Partial<Pick<PartHostApi, 'mcp' | 'secrets' | 'net' | 'files'>>;
@@ -60,6 +58,7 @@ export function serveTelegram(host: Host, factory?: TgFactory, sealer: Host['sec
   host.rpc.handle('logout', (x) => service.logout(obj(x)));
   host.rpc.handle('chats', (x) => service.chats(obj(x)));
   host.rpc.handle('setAccess', (x) => service.setAccess(obj(x)));
+  host.rpc.handle('setAllChats', (x) => service.setAllChats(obj(x)));
   host.rpc.handle('access', () => service.access());
   host.rpc.handle('journal', (x) => service.journal(obj(x)));
   host.rpc.handle('clearJournal', () => service.clearJournal());
@@ -87,6 +86,7 @@ export function serveTelegram(host: Host, factory?: TgFactory, sealer: Host['sec
     host.mcp.handle('file', (x, ctx) => service.aiFile(x, ctx?.signal));
     host.mcp.handle('worksNote', (x, ctx) => service.aiWorksNote(x, ctx?.signal));
     host.mcp.handle('works', (x) => service.aiWorks(x));
+    host.mcp.handle('send', (x, ctx) => service.aiSend(x, ctx?.signal));
   }
   host.lifecycle.onStop(() => service.stop());
   return service;

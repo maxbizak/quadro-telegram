@@ -1,7 +1,8 @@
 import type { Downloaded, LoginState, PeerRef, ReadOptions, SearchOptions, TgApi, TgChat, TgFactory, TgMessage } from '../pc/types';
 
 // A stand-in of Telegram for the tests (no network, no real account): a few chats with messages and files, the login of a
-// made-up account (code 12345, cloud password «secret»). Every call is written down: the tests check nothing but reading happens.
+// made-up account (code 12345, cloud password «secret»). Every call is written down: the tests check what is read, and that a
+// message or a draft (telegram_send) goes out only where it should — into this stand-in, never to a real account.
 
 export interface StubFile {
   bytes: Buffer;
@@ -67,10 +68,21 @@ export interface StubState {
   /** QR sign-in in the stand-in: the phone «scans» the code; Telegram gives a new code. */
   scan?: () => void;
   newCode?: () => void;
+  /** What telegram_send put out (no real account: the messages go into the stand-in's chat). */
+  sent?: Array<{ chat: string; text: string; replyTo?: number }>;
+  /** The chats' unsent drafts (the input field), by peer id. */
+  drafts?: Record<string, string>;
+  /** The next send fails with this error code (a link lost midway…). */
+  sendFails?: string;
 }
+
+/** When the stand-in says a message was sent. */
+export const SENT_AT = '2026-11-20T12:00:05.000Z';
 
 export function stubFactory(world: StubChat[] = stubWorld(), state: StubState = { calls: [], sessions: [], authorized: false, loggedOut: false }): { factory: TgFactory; state: StubState; world: StubChat[] } {
   const find = (peer: PeerRef) => world.find((c) => c.peer.type === peer.type && c.peer.id === peer.id) ?? null;
+  state.sent ??= [];
+  state.drafts ??= {};
   const factory: TgFactory = async (o) => {
     state.calls.push(`connect ${o.apiId}`);
     state.sessions.push(o.session);
@@ -135,7 +147,34 @@ export function stubFactory(world: StubChat[] = stubWorld(), state: StubState = 
           .reverse()
           .slice(0, s.limit);
       },
+      searchAll: async (query, s: SearchOptions) => {
+        state.calls.push('searchAll');
+        return world
+          .flatMap(({ messages, files: _f, ...chat }) => messages.map((message) => ({ chat: chat as TgChat, message })))
+          .filter(({ message: m }) => m.text.toLowerCase().includes(query.toLowerCase()) && (!s.fromMs || Date.parse(m.date) >= s.fromMs) && (!s.toMs || Date.parse(m.date) <= s.toMs))
+          .sort((a, b) => b.message.date.localeCompare(a.message.date))
+          .slice(0, s.limit);
+      },
       message: async (peer, id) => (state.calls.push(`message ${peer.id} ${id}`), find(peer)?.messages.find((m) => m.id === id) ?? null),
+      send: async (peer, text, o) => {
+        state.calls.push(`send ${peer.id}`);
+        if (state.sendFails) {
+          const code = state.sendFails;
+          state.sendFails = undefined;
+          throw Object.assign(new Error('Telegram не ответил за 45 с — попробуйте ещё раз'), { code });
+        }
+        const c = find(peer);
+        if (!c) throw new Error('CHANNEL_PRIVATE');
+        const id = Math.max(0, ...c.messages.map((m) => m.id)) + 1;
+        c.messages.push({ id, date: SENT_AT, from: { id: '1', name: 'Владелец', username: 'owner' }, text, links: [], attachments: [], ...(o.replyTo ? { replyTo: o.replyTo } : {}) });
+        state.sent!.push({ chat: peer.id, text, ...(o.replyTo ? { replyTo: o.replyTo } : {}) });
+        return { id, date: SENT_AT };
+      },
+      draft: async (peer) => (state.calls.push(`draft ${peer.id}`), state.drafts![peer.id] ?? ''),
+      saveDraft: async (peer, text) => {
+        state.calls.push(`saveDraft ${peer.id}`);
+        state.drafts![peer.id] = text;
+      },
       download: async (peer, id, d) => {
         state.calls.push(`download ${peer.id} ${id}${d.thumb ? ' thumb' : ''}`);
         const f = find(peer)?.files[id];

@@ -309,7 +309,7 @@ describe('files for the AI', () => {
   });
 });
 
-describe('«Что читал ИИ»', () => {
+describe('«Что делал ИИ»', () => {
   it('writes when, which tool, which chats and how much — never what was in them', async () => {
     const s = await signedIn();
     await allow(s, '-1001234', '555');
@@ -350,7 +350,7 @@ describe('«Что читал ИИ»', () => {
     await expect(s.service.personSearch({ query: 'опла', chat: 'Мама' })).rejects.toThrow(/не разрешён/);
   });
 
-  it('read-only: no call of the client writes anything to Telegram', async () => {
+  it('the reading tools never write: no call of the client sends or drafts anything', async () => {
     const s = await signedIn();
     await allow(s, '-1001234', '555');
     await s.service.aiMessages({ chat: '555', from: '2026-11-01' });

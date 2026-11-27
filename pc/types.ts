@@ -1,5 +1,6 @@
 // What the part knows of Telegram, independent of the MTProto library: the service (service.ts) works with TgApi, the real client
-// is GramJS (gram.ts), the tests give a stand-in (test/stub-tg.ts). Read-only by design: there is nothing here to send, delete or react.
+// is teleproto (mtproto.ts), the tests give a stand-in (test/stub-tg.ts). Reading, and one way to write since 1.6.0: a text message
+// or a draft in the chat's input field (telegram_send). Nothing here deletes, edits, forwards, reacts or marks as read.
 
 export type ChatKind = 'user' | 'bot' | 'group' | 'channel';
 
@@ -101,7 +102,13 @@ export interface Me {
   username?: string;
 }
 
-/** A connected MTProto client of the person's account: login and reading, nothing else. */
+/** A message found by the account-wide search, with its chat. */
+export interface TgFound {
+  chat: TgChat;
+  message: TgMessage;
+}
+
+/** A connected MTProto client of the person's account: login, reading, a text message or a draft — nothing else. */
 export interface TgApi {
   /** The link still works (false after a dropped connection or a call that never came back: make a new client). */
   alive(): boolean;
@@ -126,9 +133,17 @@ export interface TgApi {
   read(peer: PeerRef, o: ReadOptions): Promise<TgMessage[]>;
   /** Newest first. */
   search(peer: PeerRef, query: string, o: SearchOptions): Promise<TgMessage[]>;
+  /** Every chat of the account at once, newest first (Telegram's global search), each message with its chat. */
+  searchAll(query: string, o: SearchOptions): Promise<TgFound[]>;
   message(peer: PeerRef, id: number): Promise<TgMessage | null>;
   /** One attachment of a message; `thumb` — its preview picture (videos, documents). Null — nothing to fetch. */
   download(peer: PeerRef, id: number, o: { maxBytes: number; thumb?: boolean; signal?: AbortSignal }): Promise<Downloaded | null>;
+  /** Sends a text message as the person — the text as it is, no markup; `replyTo` — an answer to that message. Its id and time. */
+  send(peer: PeerRef, text: string, o: { replyTo?: number }): Promise<{ id: number; date: string }>;
+  /** The chat's unsent draft (the text in its input field); '' — none. */
+  draft(peer: PeerRef): Promise<string>;
+  /** Puts the text into the chat's input field as a draft: the person sends it (or not) in Telegram. */
+  saveDraft(peer: PeerRef, text: string, o: { replyTo?: number }): Promise<void>;
   close(): Promise<void>;
 }
 
