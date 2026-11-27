@@ -2,7 +2,8 @@ import { appendFileSync, readFileSync, renameSync, rmSync, statSync, writeFileSy
 import { join } from 'node:path';
 import type { ChatKind, TgMessage } from './types';
 
-// «ИИ на связи» (1.7.0): new incoming messages of the chats where the person allowed «ИИ может писать», one JSON line each, in the
+// «ИИ на связи» (1.7.0): new incoming messages of the chats where the person allowed «ИИ может писать» (or, 1.7.1, «ИИ видит новые
+// сообщения» without writing), one JSON line each, in the
 // part's own data folder — listen.mjs (started by the AI in its chat) reads them and wakes the AI's session. Nothing goes to Hub.
 //   ai-inbox.jsonl         the lines (renamed to ai-inbox.1.jsonl at 1 MB, the older one dropped)
 //   ai-inbox-state.json    the last message id seen per watched chat (no replay after a restart, no line twice)
@@ -24,6 +25,8 @@ export interface InboxLine {
   /** When the message was written (ISO). */
   at: string;
   chat: { id: string; title: string; kind: ChatKind };
+  /** The AI sends there by itself (1.7.1); else telegram_send leaves a draft. A line of 1.7.0 has none — it was a write chat. */
+  write: boolean;
   from: { name: string; username?: string };
   id: number;
   text: string;
@@ -33,10 +36,10 @@ export interface InboxLine {
 }
 
 /** One message as a line of the inbox: its text cut to 2000 characters. */
-export function inboxLine(chat: { id: string; title: string; kind: ChatKind }, m: TgMessage): InboxLine {
+export function inboxLine(chat: { id: string; title: string; kind: ChatKind; write?: boolean }, m: TgMessage): InboxLine {
   const text = m.text.length > INBOX.textChars ? `${m.text.slice(0, INBOX.textChars)}…` : m.text;
   const from = m.from ? { name: m.from.name, ...(m.from.username ? { username: m.from.username } : {}) } : { name: chat.title };
-  return { v: 1, at: m.date, chat: { id: chat.id, title: chat.title, kind: chat.kind }, from, id: m.id, text, attachments: m.attachments.map((a) => a.kind), ...(m.replyTo ? { replyTo: m.replyTo } : {}) };
+  return { v: 1, at: m.date, chat: { id: chat.id, title: chat.title, kind: chat.kind }, write: chat.write !== false, from, id: m.id, text, attachments: m.attachments.map((a) => a.kind), ...(m.replyTo ? { replyTo: m.replyTo } : {}) };
 }
 
 /** The inbox's files in the part's data folder. */

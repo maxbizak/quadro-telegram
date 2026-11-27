@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { aliveOk, clean, deliver, delivery, dropLock, FOOT, HEAD, hhmm, LISTEN, listen, lockPath, readNew, STALE, takeLock, type Line } from '../pc/listen.mjs';
+import { aliveOk, clean, deliver, delivery, dropLock, FOOT, HEAD, NO_WRITE, hhmm, LISTEN, listen, lockPath, readNew, STALE, takeLock, type Line } from '../pc/listen.mjs';
 
 // «ИИ на связи» (1.7.0), the listener the AI starts in its Claude Code session (pc/listen.mjs): it follows ai-inbox.jsonl from its
 // end, groups what comes within 3 s into one message, caps it, warns when the part does not watch, keeps one listener per session,
@@ -295,4 +295,18 @@ describe('listen.mjs as the AI starts it', () => {
       rmSync(lockPath(s.socket), { force: true });
     }
   }, 20_000);
+});
+
+describe('chats the AI only sees (1.7.1)', () => {
+  it('a line of a chat without the right to write is marked; a line of 1.7.0 (no write) is a write chat; the rules name both', () => {
+    const text = delivery([line(1, 'смотри', { write: false }), line(2, 'ответь', { write: true }), line(3, 'старая строка')], { offsetMin: 180 });
+    const rows = text.split('\n');
+    expect(rows[0]).toBe('Telegram: новые сообщения в чатах, которые владелец открыл ИИ.');
+    expect(rows[1]).toBe(`— «UGC работа» (chat=-1001234) · Аня (@anya) (сообщение 1, 14:03): «смотри» ${NO_WRITE}`);
+    expect(rows[2]).not.toContain(NO_WRITE);
+    expect(rows[3]).not.toContain(NO_WRITE);
+    expect(NO_WRITE).toBe('(ИИ сюда не пишет — только черновик или пересказ владельцу)');
+    expect(FOOT).toMatch(/В чатах «ИИ пишет сам» решите сами: ответить в тот же чат \(telegram_send\), промолчать или спросить владельца/);
+    expect(FOOT).toMatch(/В остальных — перескажите владельцу новое и, если уместно, предложите текст ответа \(telegram_send там оставит черновик/);
+  });
 });

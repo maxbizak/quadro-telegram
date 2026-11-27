@@ -25,8 +25,11 @@ type Status = {
   /** Loaded exports of Telegram Desktop (no sign-in, no keys). */
   exports?: { chats: number; exportedAt: string | null };
 };
-/** `allowed` — the AI reads it now; `write` — «ИИ может писать»: telegram_send sends there by itself (elsewhere a draft). */
-type Chat = { id: string; kind: Kind; title: string; username?: string; unread?: number; lastAt?: string; allowed: boolean; write?: boolean; source?: 'export'; exportedAt?: string; messages?: number };
+/**
+ * `allowed` — the AI reads it now; `write` — «ИИ может писать»: telegram_send sends there by itself (elsewhere a draft); `watch` —
+ * «ИИ видит новые сообщения» (1.7.1): new messages reach the AI at once without the right to write (writing implies it).
+ */
+type Chat = { id: string; kind: Kind; title: string; username?: string; unread?: number; lastAt?: string; allowed: boolean; write?: boolean; watch?: boolean; source?: 'export'; exportedAt?: string; messages?: number };
 type ExportChat = { id: string; kind: Kind; title: string; exportedAt: string; messages: number; firstAt: string | null; lastAt: string | null; withFiles?: boolean; allowed: boolean };
 /** The export being read by the part (the program reads the picked folder or file where it lies). */
 type ImportJob = {
@@ -568,13 +571,13 @@ function Access({ status, onChanged }: { status: Status; onChanged: () => void }
     }
   }, []);
   useEffect(() => void load(), [load]);
-  const change = async (chat: Chat, to: { allowed?: boolean; write?: boolean }) => {
+  const change = async (chat: Chat, to: { allowed?: boolean; write?: boolean; watch?: boolean }) => {
     setBusy(chat.id);
     setError('');
     try {
       await pc('setAccess', { id: chat.id, ...to });
-      // Closing a chat takes «ИИ может писать» away too.
-      setChats((list) => (list ?? []).map((c) => (c.id === chat.id ? { ...c, ...to, ...(to.allowed === false ? { write: false } : {}) } : c)));
+      // Closing a chat takes «ИИ может писать» and «ИИ видит новые сообщения» away too.
+      setChats((list) => (list ?? []).map((c) => (c.id === chat.id ? { ...c, ...to, ...(to.allowed === false ? { write: false, watch: false } : {}) } : c)));
       onChanged();
     } catch (e) {
       setError(errorText(e));
@@ -640,7 +643,7 @@ function Access({ status, onChanged }: { status: Status; onChanged: () => void }
             : 'Отметьте чаты, которые ИИ может читать — вместе с файлами, картинками и ссылками. По умолчанию — ни одного. Остальные чаты ИИ не видит, даже их названия.'}
         </p>
         <p className="q-muted">«ИИ может писать» — в этот чат ИИ отправляет сообщения сам, когда вы его попросите. В остальных открытых чатах он только оставляет черновик, а отправляете вы.</p>
-        <p className="q-muted">ИИ узнаёт о новых сообщениях в этих чатах сразу, если в его чате включено «Слушать Telegram» — скажите ему «слушай Телеграм».</p>
+        <p className="q-muted">«ИИ видит новые сообщения» — ИИ сразу узнаёт о новом в этом чате и пересказывает вам, но писать туда сам не может. Где «ИИ может писать», он видит новое и так. Чтобы это работало, скажите ИИ в его чате «слушай Телеграм».</p>
         <div className="tg-filters">
           <label className="tg-search">
             <Search size={16} className="q-muted" />
@@ -699,6 +702,20 @@ function Access({ status, onChanged }: { status: Status; onChanged: () => void }
                       <input type="checkbox" role="switch" aria-label={`ИИ может писать в «${c.title}»`} checked={!!c.write} disabled={busy === c.id} onChange={() => void change(c, { write: !c.write })} />
                       <span aria-hidden="true" />
                       <span className="tg-switch-label">{c.write ? 'Пишет сам' : 'Черновик'}</span>
+                    </label>
+                  )}
+                  {c.allowed && c.source !== 'export' && (
+                    <label className="tg-switch" title={c.write ? 'Где ИИ пишет сам, он видит новые сообщения всегда' : undefined}>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label={`ИИ видит новые сообщения в «${c.title}»`}
+                        checked={!!c.write || !!c.watch}
+                        disabled={busy === c.id || !!c.write}
+                        onChange={() => void change(c, { watch: !c.watch })}
+                      />
+                      <span aria-hidden="true" />
+                      <span className="tg-switch-label">{c.write ? 'Видит новые (пишет сам)' : c.watch ? 'Видит новые' : 'Новые — нет'}</span>
                     </label>
                   )}
                 </div>

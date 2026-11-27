@@ -102,7 +102,7 @@ afterAll(async () => {
 
 describe('the built part of «Telegram»', () => {
   it('starts with nothing: no keys, no session, sealing available', async () => {
-    expect(await rpc.call('status')).toEqual({ canSeal: true, configured: false, keys: null, publisherKeys: false, apiId: null, signedIn: false, me: null, step: null, allowed: 0, allChats: false, closed: 0, writable: 0, exports: { chats: 0, exportedAt: null }, files: { read: true, folder: true } });
+    expect(await rpc.call('status')).toEqual({ canSeal: true, configured: false, keys: null, publisherKeys: false, apiId: null, signedIn: false, me: null, step: null, allowed: 0, allChats: false, closed: 0, writable: 0, watching: 0, exports: { chats: 0, exportedAt: null }, files: { read: true, folder: true } });
   });
 
   it('reads an export the person picks where it lies — Windows\' window «to read», the program\'s pieces; no WebSocket opened', async () => {
@@ -179,7 +179,7 @@ describe('the built part of «Telegram»', () => {
     const r = (await rpc.call('$mcp', { callId: 'l1', method: 'listen', params: {} })) as { text: string; data: { command: string } };
     expect(r.data.command).toBe(`node "${join(dataDir, 'listen.mjs')}"`);
     expect(r.text).toMatch(/run_in_background/);
-    expect(r.text).toMatch(/ещё не включил «ИИ может писать»/);
+    expect(r.text).toMatch(/ещё не включил ни в одном чате «ИИ может писать» или «ИИ видит новые сообщения»/);
     // Not signed in: nothing watched, no ai-inbox.alive.
     expect(existsSync(join(dataDir, 'ai-inbox.alive'))).toBe(false);
   });

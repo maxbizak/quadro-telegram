@@ -57,7 +57,7 @@ describe('«ИИ видит все чаты»', () => {
     const s = await signedIn();
     const ivan = { id: IVAN, kind: 'user', title: 'Иван Петров', username: 'ivan_p', peer: { type: 'user', id: IVAN, accessHash: '42' }, since: '2026-11-19T10:00:00.000Z' };
     writeFileSync(join(dir, 'access.json'), JSON.stringify({ chats: [ivan] }, null, 1));
-    expect(s.store.access()).toEqual({ chats: [ivan], all: false, except: [], write: [] });
+    expect(s.store.access()).toEqual({ chats: [ivan], all: false, except: [], write: [], watch: [] });
     expect(await s.service.status()).toMatchObject({ allowed: 1, allChats: false, closed: 0, writable: 0 });
     const chats = await s.service.aiChats();
     expect(chats.text).toContain('Иван Петров');
@@ -71,7 +71,7 @@ describe('«ИИ видит все чаты»', () => {
     expect(s.state.sent).toEqual([]);
     // A new switch keeps the chat and adds the new fields.
     await s.service.setAccess({ id: UGC, allowed: true });
-    expect(JSON.parse(readFileSync(join(dir, 'access.json'), 'utf8'))).toMatchObject({ chats: [{ id: IVAN }, { id: UGC }], all: false, except: [], write: [] });
+    expect(JSON.parse(readFileSync(join(dir, 'access.json'), 'utf8'))).toMatchObject({ chats: [{ id: IVAN }, { id: UGC }], all: false, except: [], write: [], watch: [] });
   });
 
   it('on: every read tool reaches every chat — chats, messages, search (Telegram’s own, once), file, the ledger', async () => {

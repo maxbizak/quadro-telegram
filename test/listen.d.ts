@@ -8,10 +8,12 @@ declare module '*/listen.mjs' {
     text: string;
     attachments: string[];
     replyTo?: number;
+    write?: boolean;
   }
   export const LISTEN: { file: string; rotated: string; alive: string; pollMs: number; groupMs: number; maxChars: number; staleMs: number; staleEveryMs: number; retries: number; retryMs: number; connectMs: number };
   export const HEAD: string;
   export const FOOT: string;
+  export const NO_WRITE: string;
   export const STALE: string;
   export function clean(text: unknown): string;
   export function hhmm(iso: string, offsetMin?: number): string;

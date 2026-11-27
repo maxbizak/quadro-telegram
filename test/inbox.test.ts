@@ -81,7 +81,7 @@ describe('«ИИ на связи»: the inbox of the part', () => {
     push(s.world, s.state, IVAN, 'Иван: чат только для чтения');
     push(s.world, s.state, MOM, 'Мама: закрытый чат');
     expect(lines()).toEqual([
-      { v: 1, at: '2026-11-20T12:00:05.000Z', chat: { id: UGC, title: 'UGC работа', kind: 'group' }, from: { name: 'Заказчик', username: 'client' }, id: 251, text: 'Готово, скинул шапку', attachments: ['photo'], replyTo: 249 },
+      { v: 1, at: '2026-11-20T12:00:05.000Z', chat: { id: UGC, title: 'UGC работа', kind: 'group' }, write: true, from: { name: 'Заказчик', username: 'client' }, id: 251, text: 'Готово, скинул шапку', attachments: ['photo'], replyTo: 249 },
     ]);
     // Every UGC id counted (no line twice later), the other chats not watched at all.
     expect(state().last).toEqual({ [UGC]: 254 });
@@ -208,7 +208,7 @@ describe('telegram_listen', () => {
     await expect(s.service.aiListen()).rejects.toThrow(/Нет файла слушателя/);
     writeFileSync(join(dir, INBOX.listener), '// listener');
     const r = await s.service.aiListen();
-    expect(r.text).toMatch(/ещё не включил «ИИ может писать»/);
+    expect(r.text).toMatch(/ещё не включил ни в одном чате «ИИ может писать» или «ИИ видит новые сообщения»/);
     expect(r.text).toMatch(/«Доступ для ИИ»/);
   });
 });
@@ -253,3 +253,65 @@ describe('the inbox file', () => {
 });
 
 export type { S };
+
+describe('«ИИ видит новые сообщения» (1.7.1): new messages without the right to write', () => {
+  it('a watch chat goes into the inbox with write: false; «ИИ может писать» is not needed; telegram_send there stays a draft', async () => {
+    const s = await watching();
+    await s.service.setAccess({ id: IVAN, watch: true });
+    expect(s.store.access()).toMatchObject({ write: [UGC], watch: [IVAN] });
+    await s.w.check();
+    expect(state().last).toEqual({ [UGC]: 250, [IVAN]: 2 });
+    push(s.world, s.state, IVAN, 'Когда будет модель?');
+    push(s.world, s.state, UGC, 'И тут новое');
+    expect(lines().map((l) => [l.chat.id, l.write, l.text])).toEqual([
+      [IVAN, false, 'Когда будет модель?'],
+      [UGC, true, 'И тут новое'],
+    ]);
+    await s.w.check();
+    expect(alive().chats).toBe(2);
+    expect((await s.service.aiSend({ chat: IVAN, text: 'Завтра' })).text).toMatch(/^Черновик/);
+    expect(s.state.sent).toEqual([]);
+    // The screen and the AI see the mark.
+    expect(await s.service.status()).toMatchObject({ writable: 1, watching: 1 });
+    expect((await s.service.chats({})).find((c) => c.id === IVAN)).toMatchObject({ allowed: true, write: false, watch: true });
+    const chats = await s.service.aiChats();
+    expect(chats.text).toMatch(/Иван Петров — личный, chat=555, @ivan_p, ИИ видит новые/);
+    expect(chats.text).toMatch(/UGC работа — группа, chat=-1001234, ИИ пишет сам\n/);
+    writeFileSync(join(dir, INBOX.listener), '// listener');
+    const listen = await s.service.aiListen();
+    expect(listen.text).toContain('ИИ пишет сам (1): «UGC работа»');
+    expect(listen.text).toContain('ИИ только видит новые (1): «Иван Петров»');
+    expect(listen.data).toMatchObject({ chats: [{ id: UGC, write: true }, { id: IVAN, write: false }] });
+  });
+
+  it('closing the chat takes «ИИ видит новые сообщения» away; all chats off drops it for the unticked; a closed chat is refused', async () => {
+    const s = await watching();
+    await s.service.setAccess({ id: IVAN, watch: true });
+    await s.service.setAccess({ id: IVAN, allowed: false });
+    expect(s.store.access().watch).toEqual([]);
+    await expect(s.service.setAccess({ id: MOM, watch: true })).rejects.toThrow(/Сначала откройте ИИ этот чат/);
+    // All chats: a watched chat that is not ticked goes when all is switched off.
+    await s.service.setAllChats({ on: true });
+    const a = s.store.access();
+    s.store.setAccess({ ...a, watch: [MOM] });
+    await s.service.setAllChats({ on: false });
+    expect(s.store.access().watch).toEqual([]);
+    // Off by its own switch: gone from the list and from the watcher.
+    await s.service.setAccess({ id: UGC, watch: true });
+    await s.service.setAccess({ id: UGC, watch: false });
+    expect(s.store.access()).toMatchObject({ write: [UGC], watch: [] });
+  });
+
+  it('an access.json of 1.7.0 (no watch) reads as before: only the write chats are watched', async () => {
+    const s = await signedIn();
+    const ugc = { id: UGC, kind: 'group', title: 'UGC работа', peer: { type: 'channel', id: '1234', accessHash: '99' }, since: '' };
+    const ivan = { id: IVAN, kind: 'user', title: 'Иван Петров', peer: { type: 'user', id: IVAN, accessHash: '42' }, since: '' };
+    writeFileSync(join(dir, 'access.json'), JSON.stringify({ chats: [ugc, ivan], all: false, except: [], write: [UGC] }));
+    expect(s.store.access().watch).toEqual([]);
+    await s.service.startWatching();
+    await s.service.inboxWatcher!.check();
+    push(s.world, s.state, IVAN, 'не слушаем');
+    push(s.world, s.state, UGC, 'слушаем');
+    expect(lines().map((l) => [l.text, l.write])).toEqual([['слушаем', true]]);
+  });
+});

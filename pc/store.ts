@@ -7,7 +7,8 @@ import type { ChatKind, PeerRef } from './types';
 // What the part keeps, all in its own data folder on the PC (pc.files.own) — nothing goes to Hub's server:
 //   secret.bin   api_id, api_hash and the Telegram session, sealed by Windows (DPAPI, bound to this app and this Windows user)
 //   access.json  what the AI may read and write: the chats the person ticked (id, kind, title, how to address it); since 1.6.0 also
-//                «ИИ видит все чаты» (all) with the chats closed then (except), and the chats where the AI sends by itself (write).
+//                «ИИ видит все чаты» (all) with the chats closed then (except), and the chats where the AI sends by itself (write);
+//                since 1.7.1 the chats whose new messages the AI learns of at once without writing there (watch)
 //                A file of 1.5 has only `chats`: the same as before — only the ticked chats, nothing written by itself
 //   journal.json what the AI did: when, which tool, which chats, how many messages and bytes — never the content
 //   sends.json   when the AI sent a message or left a draft, and in which chat (ids and times of the last day only): the limits
@@ -50,6 +51,8 @@ export interface Access {
   all: boolean;
   except: string[];
   write: string[];
+  /** «ИИ видит новые сообщения» (1.7.1): new messages reach the AI at once (listen.mjs) — no right to write; `write` implies it. */
+  watch: string[];
 }
 
 /** One message or draft of telegram_send: when (ms) and where (chat id) — for the limits, never the text. */
@@ -185,11 +188,11 @@ export class Store {
   /** «Доступ для ИИ»; a file of 1.5 (only `chats`) reads as before: the ticked chats, all off, nothing written by itself. */
   access(): Access {
     const f = this.readJson<Partial<Record<keyof Access, unknown>>>('access.json', {});
-    return { chats: Array.isArray(f.chats) ? (f.chats as AllowedChat[]) : [], all: f.all === true, except: ids(f.except), write: ids(f.write) };
+    return { chats: Array.isArray(f.chats) ? (f.chats as AllowedChat[]) : [], all: f.all === true, except: ids(f.except), write: ids(f.write), watch: ids(f.watch) };
   }
 
   setAccess(a: Access): void {
-    this.writeFile('access.json', JSON.stringify({ chats: a.chats, all: a.all, except: ids(a.except), write: ids(a.write) }, null, 1));
+    this.writeFile('access.json', JSON.stringify({ chats: a.chats, all: a.all, except: ids(a.except), write: ids(a.write), watch: ids(a.watch) }, null, 1));
   }
 
   /** The chats the person ticked (what the AI reads while «ИИ видит все чаты» is off). */
@@ -201,7 +204,7 @@ export class Store {
   setAllowed(chats: AllowedChat[]): void {
     const a = this.access();
     const ticked = new Set(chats.map((c) => c.id));
-    this.setAccess({ ...a, chats, write: a.all ? a.write : a.write.filter((id) => ticked.has(id)) });
+    this.setAccess({ ...a, chats, write: a.all ? a.write : a.write.filter((id) => ticked.has(id)), watch: a.all ? a.watch : a.watch.filter((id) => ticked.has(id)) });
   }
 
   /** The AI's messages and drafts of the last day (for the limits). */

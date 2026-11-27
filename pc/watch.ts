@@ -12,6 +12,8 @@ export interface WatchedChat {
   title: string;
   kind: ChatKind;
   peer: PeerRef;
+  /** The AI sends there by itself (else it only sees new messages, 1.7.1). */
+  write: boolean;
 }
 
 export interface WatchDeps {
