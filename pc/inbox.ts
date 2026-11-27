@@ -88,7 +88,19 @@ export class Inbox {
 
   /** The part watches `chats` chats now. */
   alive(chats: number): void {
-    writeFileSync(this.path(INBOX.alive), JSON.stringify({ at: new Date(this.now()).toISOString(), chats }));
+    // Whole at once (1.7.2): listen.mjs reads this file every 2 s, and a plain write (empty first, then the text) let it read an empty
+    // file and warn «Telegram не запущен» while the part worked (27.11). A rename replaces it in one step; if Windows refuses the
+    // rename at that moment, the plain write is better than none.
+    const file = this.path(INBOX.alive);
+    const text = JSON.stringify({ at: new Date(this.now()).toISOString(), chats });
+    const tmp = `${file}.tmp`;
+    try {
+      writeFileSync(tmp, text);
+      renameSync(tmp, file);
+    } catch {
+      rmSync(tmp, { force: true });
+      writeFileSync(file, text);
+    }
   }
 
   /** The part stopped watching (stop, logout). */

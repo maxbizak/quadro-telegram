@@ -192,12 +192,39 @@ describe('delivery to the session', () => {
     }
   });
 
+  it('a single bad look at ai-inbox.alive (caught while rewritten) does not warn', async () => {
+    const s = await session();
+    const clock = { now: Date.now() };
+    const alive = join(dir, LISTEN.alive);
+    writeFileSync(alive, '');
+    const l = listen({ dir, socket: s.socket, token: 't', now: () => clock.now, pollMs: 1e9 });
+    try {
+      await l.ready;
+      clock.now += 2_000;
+      writeFileSync(alive, JSON.stringify({ at: new Date(clock.now).toISOString(), chats: 3 }));
+      await l.tick();
+      clock.now += 30_000;
+      await l.tick();
+      expect(s.got).toEqual([]);
+    } finally {
+      l.stop();
+      rmSync(alive, { force: true });
+    }
+  });
+
   it('the part not watching: one warning, again only after 30 min', async () => {
     const s = await session();
     const clock = { now: Date.now() };
     const l = listen({ dir, socket: s.socket, token: 't', now: () => clock.now, pollMs: 1e9 });
     try {
       await l.ready;
+      // One look is not enough (1.7.2): «not alive» must last 20 s.
+      expect(s.got).toEqual([]);
+      clock.now += 19_000;
+      await l.tick();
+      expect(s.got).toEqual([]);
+      clock.now += 1_000;
+      await l.tick();
       expect(s.got.map((g) => JSON.parse(g[1]!).message.content)).toEqual([STALE]);
       clock.now += 10 * 60_000;
       await l.tick();

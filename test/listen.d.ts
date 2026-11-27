@@ -10,7 +10,7 @@ declare module '*/listen.mjs' {
     replyTo?: number;
     write?: boolean;
   }
-  export const LISTEN: { file: string; rotated: string; alive: string; pollMs: number; groupMs: number; maxChars: number; staleMs: number; staleEveryMs: number; retries: number; retryMs: number; connectMs: number };
+  export const LISTEN: { file: string; rotated: string; alive: string; pollMs: number; groupMs: number; maxChars: number; staleMs: number; staleEveryMs: number; staleConfirmMs: number; retries: number; retryMs: number; connectMs: number };
   export const HEAD: string;
   export const FOOT: string;
   export const NO_WRITE: string;
@@ -34,6 +34,7 @@ declare module '*/listen.mjs' {
     now?: () => number;
     offsetMin?: number;
     pollMs?: number;
+    staleConfirmMs?: number;
     groupMs?: number;
     retries?: number;
     retryMs?: number;

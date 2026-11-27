@@ -26,6 +26,8 @@ export const LISTEN = {
   staleMs: 180_000,
   /** «Telegram не запущен…» — at most so often. */
   staleEveryMs: 1_800_000,
+  /** «Not alive» must last this long before it warns (a single look may catch the file being rewritten). */
+  staleConfirmMs: 20_000,
   retries: 3,
   retryMs: 1_000,
   connectMs: 10_000,
@@ -253,6 +255,8 @@ export function listen(o) {
   let pending = [];
   let firstAt = 0;
   let staleAt = -Infinity;
+  /** Since when ai-inbox.alive looks old or gone (null — it looks fine). */
+  let badSince = null;
   let sending = false;
   const send = async (content, what) => {
     try {
@@ -280,9 +284,15 @@ export function listen(o) {
         pending = [];
         await send(delivery(lines, o), `${lines.length} сообщ.`);
       }
-      if (!aliveOk(dir, now()) && now() - staleAt >= LISTEN.staleEveryMs) {
-        staleAt = now();
-        await send(STALE, 'Telegram не запущен');
+      // One bad look is not enough (1.7.2): the part rewrites the file every 30 s, and a look in that moment may find it empty.
+      // Only «not alive» that lasts `staleConfirmMs` warns.
+      if (aliveOk(dir, now())) badSince = null;
+      else {
+        badSince ??= now();
+        if (now() - badSince >= (o.staleConfirmMs ?? LISTEN.staleConfirmMs) && now() - staleAt >= LISTEN.staleEveryMs) {
+          staleAt = now();
+          await send(STALE, 'Telegram не запущен');
+        }
       }
     } finally {
       sending = false;

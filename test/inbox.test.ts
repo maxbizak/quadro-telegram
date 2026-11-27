@@ -68,6 +68,7 @@ describe('«ИИ на связи»: the inbox of the part', () => {
     expect(lines()).toEqual([]);
     expect(state()).toEqual({ v: 1, last: { [UGC]: 250 } });
     expect(alive()).toEqual({ at: new Date(NOW).toISOString(), chats: 1 });
+    expect(existsSync(join(dir, `${INBOX.alive}.tmp`))).toBe(false); // written whole, by a rename (1.7.2)
     expect(s.state.calls).toContain('onMessage');
     expect(s.state.calls).toContain('tops 1');
   });
