@@ -82,7 +82,7 @@ describe('«ИИ на связи»: the inbox of the part', () => {
     push(s.world, s.state, IVAN, 'Иван: чат только для чтения');
     push(s.world, s.state, MOM, 'Мама: закрытый чат');
     expect(lines()).toEqual([
-      { v: 1, at: '2026-11-20T12:00:05.000Z', chat: { id: UGC, title: 'UGC работа', kind: 'group' }, write: true, from: { name: 'Заказчик', username: 'client' }, id: 251, text: 'Готово, скинул шапку', attachments: ['photo'], replyTo: 249 },
+      { v: 1, at: '2026-11-20T12:00:05.000Z', chat: { id: UGC, title: 'UGC работа', kind: 'group' }, write: true, from: { name: 'Заказчик', username: 'client' }, id: 251, text: 'Готово, скинул шапку', attachments: ['photo'], replyTo: 249, say: expect.stringMatching(/^Telegram · «UGC работа» \(chat=-?\d+\) · Заказчик \(@client\) \(сообщение 251, ответ на 249, \d\d:\d\d\): «Готово, скинул шапку» \+ фото — ИИ пишет сюда сам/) },
     ]);
     // Every UGC id counted (no line twice later), the other chats not watched at all.
     expect(state().last).toEqual({ [UGC]: 254 });
@@ -268,6 +268,9 @@ describe('«ИИ видит новые сообщения» (1.7.1): new message
       [IVAN, false, 'Когда будет модель?'],
       [UGC, true, 'И тут новое'],
     ]);
+    // `say` (1.7.3) — what Quadro Hub 1.0.115 hands the duty chat: where the AI does not write, it says how to answer.
+    expect(lines()[0]!.say).toMatch(/«Когда будет модель\?» — ИИ сюда не пишет: пересказ владельцу или черновик$/);
+    expect(lines()[1]!.say).toMatch(/— ИИ пишет сюда сам \(telegram_send\)$/);
     await s.w.check();
     expect(alive().chats).toBe(2);
     expect((await s.service.aiSend({ chat: IVAN, text: 'Завтра' })).text).toMatch(/^Черновик/);

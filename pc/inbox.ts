@@ -33,13 +33,47 @@ export interface InboxLine {
   /** Kinds of its attachments (photo, document…), never their content. */
   attachments: string[];
   replyTo?: number;
+  /**
+   * The line as the person's program says it to the AI (1.7.3): Quadro Hub 1.0.115 («ИИ на связи») reads `say` of any app's
+   * ai-inbox.jsonl and wakes the duty chat with it — no listener in the chat. People's words are quoted and cleaned.
+   */
+  say: string;
+}
+
+const KIND_WORD: Record<string, string> = { photo: 'фото', image: 'картинка', video: 'видео', audio: 'аудио', voice: 'голосовое', document: 'файл', sticker: 'стикер', webpage: 'ссылка', contact: 'контакт', location: 'место', poll: 'опрос' };
+
+/** People's words on one line: no control or direction-changing characters, no «» that would close ours. */
+export function cleanWords(text: string): string {
+  return String(text ?? '')
+    .replace(/\r\n|\r|\n|\u2028|\u2029/g, ' / ')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ')
+    .replace(/«/g, '‹')
+    .replace(/»/g, '›')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+/** «14:03» in the PC's time. */
+function hhmm(iso: string): string {
+  const d = new Date(iso);
+  return Number.isFinite(d.getTime()) ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '--:--';
+}
+
+/** What the AI reads: the chat, who, when, the words — and, where it may not write, how it answers there. */
+export function sayOf(line: Omit<InboxLine, 'say'>): string {
+  const who = `${cleanWords(line.from.name) || 'без имени'}${line.from.username ? ` (@${cleanWords(line.from.username)})` : ''}`;
+  const att = line.attachments.length ? ` + ${line.attachments.map((k) => KIND_WORD[k] ?? 'вложение').join(', ')}` : '';
+  const reply = line.replyTo ? `, ответ на ${line.replyTo}` : '';
+  const how = line.write ? ' — ИИ пишет сюда сам (telegram_send)' : ' — ИИ сюда не пишет: пересказ владельцу или черновик';
+  return `Telegram · «${cleanWords(line.chat.title)}» (chat=${line.chat.id}) · ${who} (сообщение ${line.id}${reply}, ${hhmm(line.at)}): «${cleanWords(line.text)}»${att}${how}`;
 }
 
 /** One message as a line of the inbox: its text cut to 2000 characters. */
 export function inboxLine(chat: { id: string; title: string; kind: ChatKind; write?: boolean }, m: TgMessage): InboxLine {
   const text = m.text.length > INBOX.textChars ? `${m.text.slice(0, INBOX.textChars)}…` : m.text;
   const from = m.from ? { name: m.from.name, ...(m.from.username ? { username: m.from.username } : {}) } : { name: chat.title };
-  return { v: 1, at: m.date, chat: { id: chat.id, title: chat.title, kind: chat.kind }, write: chat.write !== false, from, id: m.id, text, attachments: m.attachments.map((a) => a.kind), ...(m.replyTo ? { replyTo: m.replyTo } : {}) };
+  const line = { v: 1 as const, at: m.date, chat: { id: chat.id, title: chat.title, kind: chat.kind }, write: chat.write !== false, from, id: m.id, text, attachments: m.attachments.map((a) => a.kind), ...(m.replyTo ? { replyTo: m.replyTo } : {}) };
+  return { ...line, say: sayOf(line) };
 }
 
 /** The inbox's files in the part's data folder. */
